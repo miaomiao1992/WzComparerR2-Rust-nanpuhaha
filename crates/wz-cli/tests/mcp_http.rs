@@ -528,6 +528,41 @@ fn http_session_matches_golden_and_rejects_strangers() {
     );
     assert_eq!(inside["result"]["isError"], json!(false), "{inside}");
 
+    // 폴더 안의 링크가 data_roots 밖을 가리키면 가상 경로가 그 링크를 따라가므로, 어떤 도구도
+    // 돌리지 않는다. 안쪽을 가리키는 링크는 그대로 된다.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let escape = data.join("Escape");
+        symlink(&outside, &escape).unwrap();
+        for (i, path) in ["Escape", "Item"].into_iter().enumerate() {
+            let result = c.call(
+                30 + i as u64,
+                "tools/call",
+                json!({ "name": "wz_node_list", "arguments": { "path": path } }),
+            );
+            assert_eq!(result["result"]["isError"], json!(true), "{path}: {result}");
+            let text = tool_text(&result);
+            assert!(
+                text.contains("Escape") && text.contains("data_roots"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("Outside"),
+                "링크 대상을 알리지 않는다: {text}"
+            );
+        }
+        std::fs::remove_file(&escape).unwrap();
+        symlink(data.join("Item"), data.join("ItemLink")).unwrap();
+        let linked = c.call(
+            32,
+            "tools/call",
+            json!({ "name": "wz_node_list", "arguments": { "path": "ItemLink" } }),
+        );
+        assert_eq!(linked["result"]["isError"], json!(false), "{linked}");
+        std::fs::remove_file(data.join("ItemLink")).unwrap();
+    }
+
     // 도구 호출은 데몬 엔진을 쓴다: 위에서 연 아카이브가 데몬 통계에 보인다.
     let status = daemon.wz(&["daemon", "status", "--json"]);
     let status: Value = serde_json::from_slice(&status.stdout).unwrap();

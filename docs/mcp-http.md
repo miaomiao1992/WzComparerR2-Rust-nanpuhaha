@@ -127,6 +127,7 @@ stdio 도 그대로다(`wz mcp --data-root <폴더>`).
 | `/mcp` 밖 경로 | 404 |
 | 모르는 `Host` | 4xx (rmcp 검사) |
 | `data_roots` 밖 파일 경로(`..`·심볼릭 링크 포함) | 도구 오류(`isError`) |
+| `data_roots` 안에 밖을 가리키는 링크(심볼릭 링크·junction)가 있음 | 모든 도구 오류. 링크를 지우거나 대상을 `data_roots` 에 넣는다 |
 | `listen` 이 루프백이 아님 | 데몬이 시작하지 않는다 |
 
 도구는 모두 읽기 전용이고 산출물(PNG·HTML)은 응답에 붙거나 `wz://artifact/…` 리소스로 읽는다
