@@ -274,7 +274,7 @@ impl Operation for MobTooltip {
         // `Npc`·`Skill` 폴더까지 요구하지 않는다(`wz mob-tooltip --data` 와 같다).
         let lookup = Some(ws.root())
             .filter(|root| root.is_dir())
-            .map(wz_avatar::DataRootLookup::new);
+            .map(|root| workspace::data_root_lookup(engine, root, cx));
         let lookup = lookup
             .as_ref()
             .map(|lookup| lookup as &dyn wz_avatar::WzLookup);

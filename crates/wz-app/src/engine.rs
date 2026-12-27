@@ -57,6 +57,12 @@ pub(crate) struct PackFile {
     key: ArchiveKey,
 }
 
+impl PackFile {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 #[derive(Debug)]
 struct Slot {
     archive: Arc<WzArchive>,

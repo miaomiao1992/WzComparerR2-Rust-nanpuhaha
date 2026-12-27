@@ -169,7 +169,7 @@ fn tooltip_text(
             let (node, _) = load_image(engine, root, path, cx)?;
             let lookup = Some(root)
                 .filter(|r| r.is_dir())
-                .map(wz_avatar::DataRootLookup::new);
+                .map(|root| workspace::data_root_lookup(engine, root, cx));
             let lookup = lookup.as_ref().map(|l| l as &dyn wz_avatar::WzLookup);
             let locations = mob_locations(engine, ws, &node, cx)?;
             let (_, tooltip) = mob_tooltip_model(&node, linker, lookup, locations.as_ref())
@@ -309,7 +309,7 @@ struct WorkspaceLookup<'a> {
     ws: &'a Workspace,
     cx: &'a OpContext,
     /// 데이터 루트가 폴더일 때만(처음 쓸 때 만든다).
-    fallback: std::cell::OnceCell<Option<wz_avatar::DataRootLookup>>,
+    fallback: std::cell::OnceCell<Option<wz_avatar::DataRootLookup<'a>>>,
 }
 
 impl<'a> WorkspaceLookup<'a> {
@@ -322,11 +322,12 @@ impl<'a> WorkspaceLookup<'a> {
         }
     }
 
-    fn fallback(&self) -> Option<&wz_avatar::DataRootLookup> {
+    fn fallback(&self) -> Option<&wz_avatar::DataRootLookup<'a>> {
         self.fallback
             .get_or_init(|| {
                 let root = self.ws.root();
-                root.is_dir().then(|| wz_avatar::DataRootLookup::new(root))
+                root.is_dir()
+                    .then(|| workspace::data_root_lookup(self.engine, root, self.cx))
             })
             .as_ref()
     }

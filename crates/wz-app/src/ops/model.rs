@@ -203,18 +203,20 @@ pub(crate) enum ModelLookup {
 
 impl ModelLookup {
     /// 모델 빌더에 넘길 찾기. `slot` 은 그 값을 담아 둘 자리다.
-    fn as_lookup<'a>(
+    fn as_lookup<'a, 'e: 'a>(
         &self,
-        slot: &'a mut Option<Box<dyn wz_avatar::WzLookup>>,
+        engine: &'e Engine,
+        cx: &'e OpContext,
+        slot: &'a mut Option<Box<dyn wz_avatar::WzLookup + 'e>>,
     ) -> Option<&'a dyn wz_avatar::WzLookup> {
         *slot = match self {
             Self::None => None,
-            Self::DataRoot(root) => Some(Box::new(wz_avatar::DataRootLookup::new(root.clone()))),
+            Self::DataRoot(root) => Some(Box::new(workspace::data_root_lookup(engine, root, cx))),
             Self::Unity(source) => Some(Box::new(UnityLookup {
                 source: Arc::clone(source),
             })),
         };
-        slot.as_deref()
+        slot.as_deref().map(|lookup| lookup as _)
     }
 }
 
@@ -354,7 +356,7 @@ fn run_image_model(
     let sized = !matches!(kind, ImageModel::Map);
     let (node, lookup) = load_image_with(engine, input.root.as_ref(), &input.path, cx, sized)?;
     let mut slot = None;
-    let lookup = lookup.as_lookup(&mut slot);
+    let lookup = lookup.as_lookup(engine, cx, &mut slot);
     let model = image_model(kind, &node, lookup).ok_or_else(|| {
         AppError::invalid_input(format!(
             "{} 이미지가 아니다(이름이 ID 가 아니거나 필요한 노드가 없다): {}",

@@ -165,6 +165,38 @@ impl PackSet {
         })
     }
 
+    /// `group`(`Mob/_Canvas`) 바로 아래의 이미지와 그것을 가진 팩.
+    fn images(&self, group: &str) -> Vec<(&str, &PackFile, u64)> {
+        let mut out = Vec::new();
+        for (handle, root) in &self.parts {
+            let Handle::Pack(pack) = handle else { continue };
+            let mut dirs = vec![root.as_ref()];
+            for part in group.split('/').filter(|part| !part.is_empty()) {
+                dirs = dirs
+                    .iter()
+                    .flat_map(|dir| &dir.entries)
+                    .filter_map(|entry| match &entry.kind {
+                        AKind::Dir(sub) if entry.name == part => Some(sub.as_ref()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            for entry in dirs.iter().flat_map(|dir| &dir.entries) {
+                if let AKind::Image { offset: Some(at) } = entry.kind {
+                    out.push((entry.name.as_str(), pack.as_ref(), at));
+                }
+            }
+        }
+        out
+    }
+
+    fn file(&self, path: &Path) -> Option<&PackFile> {
+        self.parts.iter().find_map(|(handle, _)| match handle {
+            Handle::Pack(pack) if pack.path() == path => Some(pack.as_ref()),
+            _ => None,
+        })
+    }
+
     /// [`Self::has_dir`] 이거나, 읽지 못해 트리를 볼 수 없는 팩의 파일 이름이 `name` 폴더의 것인가.
     pub(crate) fn may_have_dir(&self, name: &str) -> bool {
         self.has_dir(name)
@@ -173,6 +205,52 @@ impl PackSet {
                 .iter()
                 .any(|(file, _)| wz_core::packs::folder_of(file) == Some(name))
     }
+}
+
+/// [`Engine`] 이 읽어 둔 팩으로 링크를 찾는다. 요청마다 모든 팩의 엔트리 테이블을 다시 풀지 않는다.
+struct EnginePacks<'a> {
+    engine: &'a Engine,
+    root: PathBuf,
+    cx: &'a OpContext,
+    /// 처음 물을 때의 묶음. 오프셋과 핸들이 같은 묶음의 것이도록 끝까지 쓴다.
+    set: std::cell::OnceCell<Arc<PackSet>>,
+}
+
+impl EnginePacks<'_> {
+    fn set(&self) -> &PackSet {
+        // 폴더를 읽지 못하면 팩이 없는 것으로 본다. 취소는 연산이 다시 본다.
+        self.set
+            .get_or_init(|| self.engine.packs(&self.root, self.cx).unwrap_or_default())
+    }
+}
+
+impl wz_avatar::PackImages for EnginePacks<'_> {
+    fn images(&self, group: &str) -> Vec<(String, PathBuf, u64)> {
+        self.set()
+            .images(group)
+            .into_iter()
+            .map(|(name, pack, offset)| (name.to_owned(), pack.path().to_path_buf(), offset))
+            .collect()
+    }
+
+    fn open(&self, file: &Path) -> Option<Arc<WzArchive>> {
+        self.engine.pack_archive(self.set().file(file)?).ok()
+    }
+}
+
+/// 데이터 루트에서 링크를 찾는 [`wz_avatar::DataRootLookup`]. 팩은 `engine` 의 것을 쓴다.
+pub(crate) fn data_root_lookup<'a>(
+    engine: &'a Engine,
+    root: &Path,
+    cx: &'a OpContext,
+) -> wz_avatar::DataRootLookup<'a> {
+    let packs = EnginePacks {
+        engine,
+        root: root.to_path_buf(),
+        cx,
+        set: std::cell::OnceCell::new(),
+    };
+    wz_avatar::DataRootLookup::with_packs(root, Box::new(packs))
 }
 
 impl VDir {

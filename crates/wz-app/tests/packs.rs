@@ -211,6 +211,28 @@ fn a_query_opens_only_the_packs_it_reads_images_from() {
 }
 
 #[test]
+fn model_links_reuse_the_packs_the_engine_already_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Data");
+    let (mob, canvas) = corpus_builder::outlink_mob_pkg1();
+    let models = corpus_builder::models_pkg1();
+    pack(&root, "Mob_00000.ms", "Mob", &mob);
+    pack(&root, "Mob_00001.ms", "Mob/_Canvas", &canvas);
+    pack(&root, "Skill_00000.ms", "Skill", &models);
+    write(&root, "Npc/Npc_000.wz", &models);
+    let engine = Engine::default();
+    for _ in 0..2 {
+        let input = json!({ "path": "Mob/0100100.img" });
+        let out = call(&engine, "mob.model", &root, input).unwrap();
+        assert_eq!(out["model"]["default"]["has_png"], true, "{out}");
+        // 트리를 읽느라 팩 셋, 본 이미지와 `_outlink` 가 가리키는 이미지의 핸들 둘. 두 번째 호출은
+        // 아무것도 다시 열지 않는다.
+        let stats = engine.stats();
+        assert_eq!((stats.archive_misses, stats.open_archives), (5, 2));
+    }
+}
+
+#[test]
 fn packs_count_toward_the_open_archive_limit() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Data");
