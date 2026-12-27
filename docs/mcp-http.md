@@ -51,8 +51,9 @@ GUI 상태 표시줄에는 "데몬 연결됨 (pid …) · MCP HTTP" 단추가 �
 
 ## 2. tailnet 에만 내보내기
 
-데몬이 도는 기기에서 한 번 실행한다. `--bg` 는 재부팅 뒤에도 유지된다. 먼저 `tailscale serve status`
-로 이 기기의 HTTPS 443 `/` 가 이미 다른 데 쓰이는지 본다. `wz daemon status` 가 보여 주는
+데몬이 도는 기기에서 한 번 실행한다. `--bg` 는 재부팅 뒤에도 유지되지만 데몬은 저절로 다시 뜨지
+않는다. 로그온 때 띄우려면 `wz daemon install` 을 쓴다. 먼저 `tailscale serve status` 로 이 기기의
+HTTPS 443 `/` 가 이미 다른 데 쓰이는지 본다. `wz daemon status` 가 보여 주는
 `tailscale serve --bg http://127.0.0.1:52187` 은 아래 첫 줄을 줄여 쓴 것이다.
 
 ```sh
@@ -60,10 +61,20 @@ tailscale serve --bg --https=443 --set-path=/ http://127.0.0.1:52187
 tailscale serve status    # https://my-pc.tail1234.ts.net/ → http://127.0.0.1:52187
 ```
 
+443 `/` 를 다른 서비스가 쓰고 있으면 위 명령이 그 설정을 덮어쓸 수 있다. 그때는 비어 있는 다른
+HTTPS 포트로 연다. 주소는 `https://<기계 이름>.<tailnet 이름>.ts.net:8443/mcp` 가 되고, 끌 때도 그
+포트만 끈다.
+
+```sh
+tailscale serve --bg --https=8443 --set-path=/ http://127.0.0.1:52187
+tailscale serve --https=8443 --set-path=/ off    # 끄기
+```
+
 * 주소는 `https://<기계 이름>.<tailnet 이름>.ts.net/mcp` 가 된다. 인증서는 tailscale 이 붙인다
   (관리 콘솔에서 HTTPS 인증서를 켜 둬야 한다).
 * `tailscale serve` 는 들어온 `Host` 를 그대로 넘긴다. 그래서 `allowed_hosts` 에 그 이름을
-  적어야 한다. 적지 않으면 데몬이 4xx 로 거부한다(DNS 리바인딩 방어).
+  적어야 한다. 적지 않으면 데몬이 4xx 로 거부한다(DNS 리바인딩 방어). 8443 처럼 포트가 붙어도
+  `allowed_hosts` 에는 이름만 적는다.
 * `listen` 을 IPv6 루프백(`[::1]:52187`)으로 두면 `tailscale serve --bg http://[::1]:52187`
   이 된다. 대상 주소의 IPv6 대괄호를 지키는 수정(tailscale/tailscale#21058)이 들어간 Tailscale 이
   필요하다(v1.102.5 소스에는 없고 v1.104.1 소스에는 있다). 기본 `127.0.0.1` 은 상관없다.
@@ -73,17 +84,19 @@ tailscale serve status    # https://my-pc.tail1234.ts.net/ → http://127.0.0.1:
   `--https=443 off` 를 쓰면 443 의 다른 경로도, `tailscale serve reset` 은 다른 serve 설정도 모두
   지운다.
 * tailnet 의 다른 기기가 모두 붙을 수 있다. 붙을 기기를 줄이려면 관리 콘솔의 접근 정책(ACL)으로
-  데몬 기기의 443 을 그 기기에만 연다.
+  데몬 기기의 그 포트를 그 기기에만 연다.
 
 ## 3. 에이전트 설정
 
 토큰은 1 의 토큰 파일 내용이다. 토큰을 저장소·채팅에 붙이지 않는다. 환경 변수로 넘긴다.
 
-Claude Code:
+Claude Code: 헤더를 작은따옴표로 넘기면 설정에는 `${WZ_MCP_TOKEN}` 글자만 저장되고, Claude Code 가
+실행될 때 환경 변수에서 읽는다. 환경 변수가 없으면 401 이다. 큰따옴표로 넘기면 셸이 토큰 값을 펼쳐
+설정 파일에 적는다.
 
 ```sh
 claude mcp add --transport http wz https://my-pc.tail1234.ts.net/mcp \
-  --header "Authorization: Bearer $WZ_MCP_TOKEN"
+  --header 'Authorization: Bearer ${WZ_MCP_TOKEN}'
 ```
 
 `.mcp.json` 처럼 JSON 으로 적는 클라이언트:
@@ -140,13 +153,29 @@ tailnet 으로 붙어 `tools/list` 와 `wz_node_list` 가 되는지는 데몬을
    `MCP HTTP: http://127.0.0.1:52187/mcp` 가 보이는지 본다.
 5. 관리 콘솔에서 HTTPS 인증서를 켜고 2 처럼 `tailscale serve status` 로 `/` 가 비었는지 본 뒤
    `tailscale serve --bg --https=443 --set-path=/ http://127.0.0.1:52187`,
-   `tailscale serve status` 를 실행한다.
+   `tailscale serve status` 를 실행한다. 443 `/` 를 다른 서비스가 쓰면 2 의 8443 명령을 쓰고,
+   아래 주소에도 `:8443` 을 붙인다.
 6. 토큰 파일(4 의 `wz daemon status` 가 알려 준다. 기본 이름은 `mcp-token`, `token_file` 로 바꿀 수
    있다)을 Taildrop 으로 Mac 에 보낸다. Taildrop 은 관리 콘솔에서 Send Files 가 켜져 있고, 두 기기가
    같은 사용자의 태그 없는 기기일 때만 오간다. 같은 tailnet 에 있는 것만으로는 안 된다.
 
    ```powershell
    tailscale file cp <토큰 파일> <mac 이름>:
+   ```
+
+   Mac 의 Tailscale 1.106.4(App Store)는 받는 `Downloads` 폴더를 심볼릭 링크라며 Taildrop 파일을
+   거부한다(tailscale/tailscale#23016). 고친 버전을 받기 전에는 Mac 에서 만든 일회용 공개 열쇠로
+   토큰을 암호화해 옮긴다. 암호문은 남이 봐도 토큰을 알 수 없지만, 공개 열쇠가 중간에 바뀌면 소용이
+   없으니 자기 기기 사이로만 주고받는다. 개인 열쇠는 Mac 밖으로 내보내지 않는다. 아래 명령은 OpenSSL 3 에서 확인했다(Windows 는 Git for Windows 의 `openssl`).
+
+   ```sh
+   # Mac: 열쇠를 만들고 wz-tmp.pub 만 Windows 로 보낸다
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out wz-tmp.key
+   openssl pkey -in wz-tmp.key -pubout -out wz-tmp.pub
+   # Windows: 토큰을 암호화하고 mcp-token.enc 를 Mac 으로 보낸다
+   openssl pkeyutl -encrypt -pubin -inkey wz-tmp.pub -pkeyopt rsa_padding_mode:oaep -in <토큰 파일> -out mcp-token.enc
+   # Mac: 풀어서 2 단계처럼 읽은 뒤 열쇠와 파일을 모두 지운다
+   openssl pkeyutl -decrypt -inkey wz-tmp.key -pkeyopt rsa_padding_mode:oaep -in mcp-token.enc -out mcp-token
    ```
 
 ### Mac(접속)
@@ -191,15 +220,15 @@ tailnet 으로 붙어 `tools/list` 와 `wz_node_list` 가 되는지는 데몬을
 
 5. 3 절의 Claude Code 명령으로 붙고 `claude mcp list` 에서 연결됐는지 본다. 에이전트에게
    `wz_node_list` 를 `path` `""` 로 불러 달라고 해서 데이터 폴더 목록이 나오면 성공이다.
-   `claude mcp add` 는 펼친 토큰을 Claude Code 사용자 설정 파일에 적으니 그 파일을 공유하지 않는다.
-   토큰을 파일에 남기지 않으려면 3 절의 `.mcp.json` 처럼 `${WZ_MCP_TOKEN}` 으로 적고, 그 파일은
-   커밋하지 않는다.
+   3 절처럼 헤더를 작은따옴표로 넘기면 설정에 토큰 값이 남지 않고, `claude mcp list` 는
+   `WZ_MCP_TOKEN` 이 있는 셸에서만 연결된다. 큰따옴표로 넘겼다면 토큰 값이 Claude Code 사용자 설정
+   파일에 적히니 그 파일을 공유하지 않는다. `.mcp.json` 을 쓰면 그 파일은 커밋하지 않는다.
 
 ### 끄기·되돌리기
 
 * Mac: `claude mcp remove wz`.
-* Windows PC: `tailscale serve --https=443 --set-path=/ off`, `daemon.toml` 의 `enabled = false`, 데몬
-  다시 띄우기.
+* Windows PC: `tailscale serve --https=443 --set-path=/ off`(8443 으로 열었으면 `--https=8443`),
+  `daemon.toml` 의 `enabled = false`, 데몬 다시 띄우기.
   `wz daemon status` 에 `MCP HTTP: 꺼짐` 이 보이면 닫힌 것이다.
 * 토큰이 새어 나갔으면 토큰 파일을 지우고 데몬을 다시 띄운다. 새 토큰이 생기고 예전 토큰은 401 이다.
 
