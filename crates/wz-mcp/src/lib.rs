@@ -283,6 +283,19 @@ impl WzServer {
 impl Inner {
     /// 연산 하나. 중계가 맡으면 그 결과, 아니면 이 프로세스의 [`Engine`] 으로 돌린다.
     fn dispatch(&self, op: &str, input: Value, cancel: Arc<AtomicBool>) -> Result<Value, AppError> {
+        // 가상 경로(`path`)는 폴더 안 링크를 따라가므로, 경로 입력 검사만으로는 링크가 가리키는
+        // data_roots 밖을 막지 못한다. 그런 링크가 있으면 아무 연산도 돌리지 않는다.
+        if let Some(roots) = &self.config.data_roots {
+            if let Some(link) = escaping_link(roots) {
+                return Err(AppError::new(
+                    wz_app::ErrorCode::InvalidInput,
+                    format!(
+                        "data_roots 안의 링크 {} 가 data_roots 밖을 가리켜 도구를 실행하지 않는다. 링크를 지우거나 그 대상을 data_roots 에 넣는다",
+                        link.display()
+                    ),
+                ));
+            }
+        }
         if let Some(relay) = &self.config.relay {
             if let Some(result) = relay.call(op, &input, &self.config.artifact_dir, &cancel) {
                 return result;
@@ -321,6 +334,43 @@ pub(crate) fn outside_roots(path: &Path, roots: &[PathBuf]) -> bool {
     !roots
         .iter()
         .any(|root| std::fs::canonicalize(root).is_ok_and(|root| path.starts_with(root)))
+}
+
+/// `roots` 안에서 실제 위치가 `roots` 밖인 링크(심볼릭 링크, Windows 는 junction 도)를 하나 찾는다.
+/// 링크는 따라 들어가지 않고 대상만 본다. 가리키는 곳이 없는 링크는 읽을 수 없으니 건너뛰고,
+/// 대상을 풀지 못한 링크(순환 등)는 밖으로 본다. 읽지 못하는 폴더는 연산도 읽지 못하니 건너뛴다.
+/// 돌려주는 경로는 그 root 를 뺀 상대 경로다.
+pub(crate) fn escaping_link(roots: &[PathBuf]) -> Option<PathBuf> {
+    let canonical: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .collect();
+    for root in &canonical {
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                let path = entry.path();
+                if file_type.is_symlink() {
+                    let inside = match std::fs::canonicalize(&path) {
+                        Ok(target) => canonical.iter().any(|allowed| target.starts_with(allowed)),
+                        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+                    };
+                    if !inside {
+                        return Some(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
+                    }
+                } else if file_type.is_dir() {
+                    stack.push(path);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn read_artifact(dir: &Path, sha: &str, uri: &str) -> Result<ResourceContents, McpError> {
@@ -617,6 +667,44 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 링크가 data_roots 밖을 가리킬 때만 찾는다. 안쪽 링크·끊긴 링크는 괜찮다.
+    #[cfg(unix)]
+    #[test]
+    fn escaping_links_are_found_and_inner_links_are_not() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("wz-mcp-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let data = base.join("data");
+        let other = base.join("other");
+        let outside = base.join("outside");
+        for dir in [data.join("sub/deep"), other.clone(), outside.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(outside.join("x.wz"), b"x").unwrap();
+        let roots = vec![data.clone(), other.clone()];
+
+        symlink(data.join("sub"), data.join("inner")).unwrap();
+        symlink(&other, data.join("to_other_root")).unwrap();
+        symlink(base.join("missing"), data.join("dangling")).unwrap();
+        assert_eq!(escaping_link(&roots), None);
+
+        symlink(outside.join("x.wz"), data.join("sub/deep/file.wz")).unwrap();
+        assert_eq!(
+            escaping_link(&roots),
+            Some(PathBuf::from("sub").join("deep").join("file.wz"))
+        );
+        std::fs::remove_file(data.join("sub/deep/file.wz")).unwrap();
+
+        symlink(&outside, other.join("dir")).unwrap();
+        assert_eq!(escaping_link(&roots), Some(PathBuf::from("dir")));
+        std::fs::remove_file(other.join("dir")).unwrap();
+
+        symlink(data.join("loop"), data.join("loop")).unwrap();
+        assert_eq!(escaping_link(&roots), Some(PathBuf::from("loop")));
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn tool_names_have_no_dots() {
