@@ -286,7 +286,7 @@ impl Inner {
         // 가상 경로(`path`)는 폴더 안 링크를 따라가므로, 경로 입력 검사만으로는 링크가 가리키는
         // data_roots 밖을 막지 못한다. 그런 링크가 있으면 아무 연산도 돌리지 않는다.
         if let Some(roots) = &self.config.data_roots {
-            if let Some(link) = escaping_link(roots) {
+            if let Some(link) = escaping_link(roots, &cancel)? {
                 return Err(AppError::new(
                     wz_app::ErrorCode::InvalidInput,
                     format!(
@@ -339,8 +339,11 @@ pub(crate) fn outside_roots(path: &Path, roots: &[PathBuf]) -> bool {
 /// `roots` 안에서 실제 위치가 `roots` 밖인 링크(심볼릭 링크, Windows 는 junction 도)를 하나 찾는다.
 /// 링크는 따라 들어가지 않고 대상만 본다. 가리키는 곳이 없는 링크는 읽을 수 없으니 건너뛰고,
 /// 대상을 풀지 못한 링크(순환 등)는 밖으로 본다. 읽지 못하는 폴더는 연산도 읽지 못하니 건너뛴다.
-/// 돌려주는 경로는 그 root 를 뺀 상대 경로다.
-pub(crate) fn escaping_link(roots: &[PathBuf]) -> Option<PathBuf> {
+/// 돌려주는 경로는 그 root 를 뺀 상대 경로다. 폴더마다 `cancel` 을 보고 켜졌으면 취소 오류다.
+pub(crate) fn escaping_link(
+    roots: &[PathBuf],
+    cancel: &AtomicBool,
+) -> Result<Option<PathBuf>, AppError> {
     let canonical: Vec<PathBuf> = roots
         .iter()
         .filter_map(|root| std::fs::canonicalize(root).ok())
@@ -348,6 +351,9 @@ pub(crate) fn escaping_link(roots: &[PathBuf]) -> Option<PathBuf> {
     for root in &canonical {
         let mut stack = vec![root.clone()];
         while let Some(dir) = stack.pop() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(AppError::cancelled());
+            }
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -362,7 +368,7 @@ pub(crate) fn escaping_link(roots: &[PathBuf]) -> Option<PathBuf> {
                         Err(err) => err.kind() == std::io::ErrorKind::NotFound,
                     };
                     if !inside {
-                        return Some(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
+                        return Ok(Some(path.strip_prefix(root).unwrap_or(&path).to_path_buf()));
                     }
                 } else if file_type.is_dir() {
                     stack.push(path);
@@ -370,7 +376,7 @@ pub(crate) fn escaping_link(roots: &[PathBuf]) -> Option<PathBuf> {
             }
         }
     }
-    None
+    Ok(None)
 }
 
 fn read_artifact(dir: &Path, sha: &str, uri: &str) -> Result<ResourceContents, McpError> {
@@ -687,21 +693,34 @@ mod tests {
         symlink(data.join("sub"), data.join("inner")).unwrap();
         symlink(&other, data.join("to_other_root")).unwrap();
         symlink(base.join("missing"), data.join("dangling")).unwrap();
-        assert_eq!(escaping_link(&roots), None);
+        assert_eq!(
+            escaping_link(&roots, &AtomicBool::new(false)).unwrap(),
+            None
+        );
 
         symlink(outside.join("x.wz"), data.join("sub/deep/file.wz")).unwrap();
         assert_eq!(
-            escaping_link(&roots),
+            escaping_link(&roots, &AtomicBool::new(false)).unwrap(),
             Some(PathBuf::from("sub").join("deep").join("file.wz"))
         );
         std::fs::remove_file(data.join("sub/deep/file.wz")).unwrap();
 
         symlink(&outside, other.join("dir")).unwrap();
-        assert_eq!(escaping_link(&roots), Some(PathBuf::from("dir")));
+        assert_eq!(
+            escaping_link(&roots, &AtomicBool::new(false)).unwrap(),
+            Some(PathBuf::from("dir"))
+        );
         std::fs::remove_file(other.join("dir")).unwrap();
 
         symlink(data.join("loop"), data.join("loop")).unwrap();
-        assert_eq!(escaping_link(&roots), Some(PathBuf::from("loop")));
+        assert_eq!(
+            escaping_link(&roots, &AtomicBool::new(false)).unwrap(),
+            Some(PathBuf::from("loop"))
+        );
+
+        // 취소가 켜져 있으면 훑지 않고 취소 오류다.
+        let err = escaping_link(&roots, &AtomicBool::new(true)).unwrap_err();
+        assert_eq!(err.code, wz_app::ErrorCode::Cancelled);
 
         std::fs::remove_dir_all(&base).unwrap();
     }
