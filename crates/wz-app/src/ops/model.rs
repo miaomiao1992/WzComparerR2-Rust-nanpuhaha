@@ -36,14 +36,31 @@ impl ImageModel {
     }
 }
 
-/// `Mob`·`Npc`·`Skill` 폴더가 함께 있는 데이터 루트. 링크(`info/link`)를 다른 이미지에서 찾을 때 쓴다.
+/// `Mob`·`Npc`·`Skill` 폴더(또는 그 팩)가 함께 있는 데이터 루트. 링크(`info/link`)를 다른 이미지에서 찾을 때 쓴다.
 /// `path` 가 그런 폴더면 그것, 아니면 위로 올라가며 찾는다(`wz mob-model` 과 같다).
 #[must_use]
-pub fn chara_data_root(path: &Path) -> Option<PathBuf> {
-    path.ancestors().find_map(|dir| {
-        (dir.join("Mob").is_dir() && dir.join("Npc").is_dir() && dir.join("Skill").is_dir())
-            .then(|| dir.to_path_buf())
-    })
+pub fn chara_data_root(engine: &Engine, path: &Path, cx: &OpContext) -> Option<PathBuf> {
+    data_root_with(engine, path, &["Mob", "Npc", "Skill"], cx)
+}
+
+/// `folders` 를 실제 폴더로든 `Packs` 의 트리로든 모두 가진 가장 가까운 폴더. 팩은 파일 이름이
+/// 폴더 이름과 다를 수 있어 트리를 본다. 폴더가 모두 있으면 팩을 읽지 않는다.
+fn data_root_with(
+    engine: &Engine,
+    path: &Path,
+    folders: &[&str],
+    cx: &OpContext,
+) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|dir| {
+            folders.iter().all(|folder| {
+                dir.join(folder).is_dir()
+                    || engine
+                        .packs(dir, cx)
+                        .is_ok_and(|packs| packs.may_have_dir(folder))
+            })
+        })
+        .map(Path::to_path_buf)
 }
 
 /// 이미지 루트 노드(`name` 이 `<id>.img`)에서 모델 JSON. 그 종류의 이미지가 아니면 `None`.
@@ -97,10 +114,8 @@ pub fn skill_models(image: &Node, only: Option<&str>, limit: usize) -> (Vec<Valu
 /// `Item`·`Etc` 폴더가 함께 있는 데이터 루트. 장비의 `ItemOption.img` 등을 읽을 때 쓴다.
 /// `path` 가 그런 폴더면 그것, 아니면 위로 올라가며 찾는다(`wz gear-model` 과 같다).
 #[must_use]
-pub fn item_data_root(path: &Path) -> Option<PathBuf> {
-    path.ancestors().find_map(|dir| {
-        (dir.join("Item").is_dir() && dir.join("Etc").is_dir()).then(|| dir.to_path_buf())
-    })
+pub fn item_data_root(engine: &Engine, path: &Path, cx: &OpContext) -> Option<PathBuf> {
+    data_root_with(engine, path, &["Item", "Etc"], cx)
 }
 
 /// 이미지 안의 아이템 후보: 이름이 ID 인 이미지(`5000000.img`)에 `info` 가 있으면 이미지 자체,
@@ -188,18 +203,20 @@ pub(crate) enum ModelLookup {
 
 impl ModelLookup {
     /// 모델 빌더에 넘길 찾기. `slot` 은 그 값을 담아 둘 자리다.
-    fn as_lookup<'a>(
+    fn as_lookup<'a, 'e: 'a>(
         &self,
-        slot: &'a mut Option<Box<dyn wz_avatar::WzLookup>>,
+        engine: &'e Engine,
+        cx: &'e OpContext,
+        slot: &'a mut Option<Box<dyn wz_avatar::WzLookup + 'e>>,
     ) -> Option<&'a dyn wz_avatar::WzLookup> {
         *slot = match self {
             Self::None => None,
-            Self::DataRoot(root) => Some(Box::new(wz_avatar::DataRootLookup::new(root.clone()))),
+            Self::DataRoot(root) => Some(Box::new(workspace::data_root_lookup(engine, root, cx))),
             Self::Unity(source) => Some(Box::new(UnityLookup {
                 source: Arc::clone(source),
             })),
         };
-        slot.as_deref()
+        slot.as_deref().map(|lookup| lookup as _)
     }
 }
 
@@ -285,7 +302,7 @@ fn load_image_with(
     let (mut node, lookup) = match ws.resolve(engine, path, cx)? {
         Located::Image(image) => (
             workspace::parse(&image)?,
-            chara_data_root(ws.root()).map_or(ModelLookup::None, ModelLookup::DataRoot),
+            chara_data_root(engine, ws.root(), cx).map_or(ModelLookup::None, ModelLookup::DataRoot),
         ),
         // Classic World(Unity) WZJS 이미지도 같은 노드로 읽는다(#173).
         Located::Unity(at) => {
@@ -339,7 +356,7 @@ fn run_image_model(
     let sized = !matches!(kind, ImageModel::Map);
     let (node, lookup) = load_image_with(engine, input.root.as_ref(), &input.path, cx, sized)?;
     let mut slot = None;
-    let lookup = lookup.as_lookup(&mut slot);
+    let lookup = lookup.as_lookup(engine, cx, &mut slot);
     let model = image_model(kind, &node, lookup).ok_or_else(|| {
         AppError::invalid_input(format!(
             "{} 이미지가 아니다(이름이 ID 가 아니거나 필요한 노드가 없다): {}",
@@ -597,7 +614,7 @@ impl Operation for GearModel {
     ) -> Result<ImageModelOutput, AppError> {
         let ws = Workspace::open(input.root.as_ref())?;
         let (node, _) = load_image(engine, input.root.as_ref(), &input.path, cx)?;
-        let gear_cx = GearContext::load(item_data_root(ws.root()).as_deref());
+        let gear_cx = GearContext::load(item_data_root(engine, ws.root(), cx).as_deref());
         cx.check_cancelled()?;
         let model = gear_model(&node, &gear_cx).ok_or_else(|| {
             AppError::invalid_input(format!(

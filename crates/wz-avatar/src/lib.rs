@@ -63,7 +63,7 @@ pub use chara_loader::{
     astra_sub_weapons_from_image, destiny_weapons_from_image, CharaIndexDigests, CharaSimLoader,
     CollectionDigest,
 };
-pub use chara_node::{BitmapOriginRef, DataRootLookup, WzLookup};
+pub use chara_node::{BitmapOriginRef, DataRootLookup, PackImages, WzLookup};
 pub use character::{
     chara_prop_json, ChangeGearError, Character, FormulaVersion, TAB_COUNT, TAB_SIZE,
 };

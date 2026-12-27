@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use wz_core::dirtree::{node_type, DirTree};
 use wz_core::image::{ImageValue, Node, PngRef};
 use wz_core::WzArchive;
 
@@ -333,9 +334,9 @@ pub fn bitmap_origin_with(
 /// 데이터 루트에서 임의 WZ 경로를 찾는 [`WzLookup`] 구현.
 ///
 /// `Npc` 처럼 프레임이 `_outlink` 로 다른 분할 WZ 를 가리키는 클라이언트에서
-/// 필요하다. 이미지 이름 → (WZ 파일, 오프셋) 인덱스는 그룹 디렉터리 단위로
+/// 필요하다. 데이터 루트의 `Packs/*.ms` 도 본다. 이미지 이름 → (WZ 파일, 오프셋) 인덱스는 그룹 디렉터리 단위로
 /// 한 번만 만들고, 이미지 본문은 매번 mmap 위에서 파싱한다.
-type ImageIndex = HashMap<String, (PathBuf, u64)>;
+type ImageIndex = HashMap<String, ImageAt>;
 type GroupIndex = HashMap<String, ImageIndex>;
 type ImageKey = (PathBuf, u64);
 
@@ -347,45 +348,123 @@ type ImageKey = (PathBuf, u64);
 /// 한 번만 쓰는 이미지는 밀려나도 비용이 작다.
 const IMAGE_CACHE_CAPACITY: usize = 64;
 
+/// 인덱스가 가리키는 이미지 자리.
+#[derive(Clone)]
+struct ImageAt {
+    file: PathBuf,
+    offset: u64,
+    /// `Packs` 의 팩이면 [`PackImages::open`] 으로 연다.
+    pack: bool,
+}
+
+/// [`DataRootLookup`] 이 데이터 루트의 `Packs` 를 보는 곳. 팩 트리를 이미 읽어 둔 쪽(데몬의 캐시)이
+/// 그것을 넘겨 다시 읽지 않게 한다.
+pub trait PackImages {
+    /// `group`(`Mob/_Canvas`) 바로 아래의 팩 이미지 `(이름, 팩 파일, 오프셋)`. 이름이 같으면 뒤의 것이 이긴다.
+    fn images(&self, group: &str) -> Vec<(String, PathBuf, u64)>;
+
+    /// [`Self::images`] 가 준 팩을 연다.
+    fn open(&self, file: &Path) -> Option<std::sync::Arc<WzArchive>>;
+}
+
+/// 스스로 팩을 읽는 [`PackImages`]. 트리는 처음 쓸 때 한 번 읽고, 읽지 못한 팩은 읽지 못한 WZ 파일처럼
+/// 건너뛴다.
+struct OwnPacks {
+    root: PathBuf,
+    trees: std::cell::OnceCell<Vec<(PathBuf, DirTree)>>,
+}
+
+impl PackImages for OwnPacks {
+    fn images(&self, group: &str) -> Vec<(String, PathBuf, u64)> {
+        let trees = self.trees.get_or_init(|| {
+            let files = wz_core::packs::files(&self.root).unwrap_or_default();
+            let trees = wz_core::packs::read_trees(&files, &|| false).unwrap_or_default();
+            files
+                .into_iter()
+                .zip(trees)
+                .filter_map(|(file, tree)| Some((file, tree.ok()?)))
+                .collect()
+        });
+        let mut out = Vec::new();
+        for (file, tree) in trees {
+            for entry in tree
+                .find_dir(group)
+                .into_iter()
+                .flat_map(|dir| &dir.entries)
+            {
+                if entry.node_type == node_type::DIRECTORY {
+                    continue;
+                }
+                if let (Some(name), Some(offset)) = (entry.name.as_deref(), entry.offset) {
+                    out.push((name.to_string(), file.clone(), offset));
+                }
+            }
+        }
+        out
+    }
+
+    fn open(&self, file: &Path) -> Option<std::sync::Arc<WzArchive>> {
+        WzArchive::open(file).ok().map(std::sync::Arc::new)
+    }
+}
+
 struct CachedImage {
     node: std::sync::Arc<Node>,
     used: u64,
 }
 
-pub struct DataRootLookup {
+pub struct DataRootLookup<'a> {
     root: PathBuf,
     indexes: RefCell<GroupIndex>,
     /// WZ 파일 → 열린 아카이브. `open` 자체가 3ms 라 재사용한다.
-    archives: RefCell<HashMap<PathBuf, std::rc::Rc<WzArchive>>>,
+    archives: RefCell<HashMap<PathBuf, std::sync::Arc<WzArchive>>>,
     images: RefCell<HashMap<ImageKey, CachedImage>>,
     clock: std::cell::Cell<u64>,
+    packs: Box<dyn PackImages + 'a>,
 }
 
-impl DataRootLookup {
+impl DataRootLookup<'static> {
     pub fn new(root: impl AsRef<Path>) -> Self {
+        let root = root.as_ref().to_path_buf();
+        let packs = OwnPacks {
+            root: root.clone(),
+            trees: std::cell::OnceCell::new(),
+        };
+        Self::with_packs(root, Box::new(packs))
+    }
+}
+
+impl<'a> DataRootLookup<'a> {
+    /// `Packs` 는 `packs` 로 본다.
+    pub fn with_packs(root: impl AsRef<Path>, packs: Box<dyn PackImages + 'a>) -> Self {
         Self {
             root: root.as_ref().to_path_buf(),
             indexes: RefCell::new(HashMap::new()),
             archives: RefCell::new(HashMap::new()),
             images: RefCell::new(HashMap::new()),
             clock: std::cell::Cell::new(0),
+            packs,
         }
     }
 
-    fn archive(&self, path: &Path) -> Option<std::rc::Rc<WzArchive>> {
-        if let Some(archive) = self.archives.borrow().get(path) {
+    fn archive(&self, at: &ImageAt) -> Option<std::sync::Arc<WzArchive>> {
+        if let Some(archive) = self.archives.borrow().get(&at.file) {
             return Some(archive.clone());
         }
-        let archive = std::rc::Rc::new(WzArchive::open(path).ok()?);
+        let archive = if at.pack {
+            self.packs.open(&at.file)?
+        } else {
+            std::sync::Arc::new(WzArchive::open(&at.file).ok()?)
+        };
         self.archives
             .borrow_mut()
-            .insert(path.to_path_buf(), archive.clone());
+            .insert(at.file.clone(), archive.clone());
         Some(archive)
     }
 
-    /// `(file, offset)` 의 이미지를 LRU 캐시에서 가져오거나 파싱한다.
-    fn image_at(&self, file: &Path, offset: u64, name: &str) -> Option<std::sync::Arc<Node>> {
-        let key = (file.to_path_buf(), offset);
+    /// `at` 의 이미지를 LRU 캐시에서 가져오거나 파싱한다.
+    fn image_at(&self, at: &ImageAt, name: &str) -> Option<std::sync::Arc<Node>> {
+        let key = (at.file.clone(), at.offset);
         let now = self.clock.get() + 1;
         self.clock.set(now);
         if let Some(cached) = self.images.borrow_mut().get_mut(&key) {
@@ -393,8 +472,8 @@ impl DataRootLookup {
             return Some(cached.node.clone());
         }
 
-        let archive = self.archive(file)?;
-        let mut image = archive.parse_image_at(offset).ok()?;
+        let archive = self.archive(at)?;
+        let mut image = archive.parse_image_at(at.offset).ok()?;
         image.name = std::sync::Arc::from(name);
         let node = std::sync::Arc::new(image);
 
@@ -437,11 +516,18 @@ impl DataRootLookup {
                     let (Some(name), Some(offset)) = (entry.name.as_deref(), entry.offset) else {
                         continue;
                     };
-                    index
-                        .entry(name.to_string())
-                        .or_insert_with(|| (path.to_path_buf(), offset));
+                    index.entry(name.to_string()).or_insert_with(|| ImageAt {
+                        file: path.to_path_buf(),
+                        offset,
+                        pack: false,
+                    });
                 }
             });
+            // 하위 폴더(`Mob/_Canvas`)에도 같은 이름의 이미지가 있으므로, 이 경로에 있는 팩의 것이 이긴다.
+            for (name, file, offset) in self.packs.images(group) {
+                let pack = true;
+                index.insert(name, ImageAt { file, offset, pack });
+            }
             self.indexes.borrow_mut().insert(group.to_string(), index);
         }
         std::cell::Ref::map(self.indexes.borrow(), |indexes| {
@@ -467,9 +553,9 @@ impl DataRootLookup {
     fn load_node(&self, path: &str) -> Option<(Node, Vec<String>, Option<Node>)> {
         let (group, image_name, rest) = Self::split_path(path)?;
         let index = self.index(&group);
-        let (file, offset) = index.get(&image_name)?.clone();
+        let at = index.get(&image_name)?.clone();
         drop(index);
-        let image = self.image_at(&file, offset, &image_name)?;
+        let image = self.image_at(&at, &image_name)?;
         let image_root = if rest.is_empty() {
             Some((*image).clone())
         } else {
@@ -528,9 +614,9 @@ impl DataRootLookup {
             return None;
         }
         let index = self.index(&group);
-        let (file, offset) = index.get(&image_name)?.clone();
+        let at = index.get(&image_name)?.clone();
         drop(index);
-        let image = self.image_at(&file, offset, &image_name)?;
+        let image = self.image_at(&at, &image_name)?;
         let mut node: &Node = &image;
         for part in &rest {
             node = child(node, part)?;
@@ -540,7 +626,7 @@ impl DataRootLookup {
     }
 }
 
-impl WzLookup for DataRootLookup {
+impl WzLookup for DataRootLookup<'_> {
     fn find_png(&self, path: &str) -> Option<PngRef> {
         self.find_png_depth(path, 0)
     }

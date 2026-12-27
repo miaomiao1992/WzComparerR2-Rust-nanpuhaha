@@ -107,10 +107,40 @@ static class CharaModelReference
                         }
                     }
                 }
+                // 같은 이미지가 WZ 와 팩에 있으면 팩의 것을 쓴다.
+                var packed = group.Split('/', StringSplitOptions.RemoveEmptyEntries)
+                    .Aggregate(Packs(), (node, name) => node?.Nodes[name]);
+                if (packed != null)
+                {
+                    foreach (Wz_Node node in packed.Nodes)
+                    {
+                        if (node.Value is Wz_Image img)
+                            index[img.Name] = img;
+                    }
+                }
                 indexes[group] = index;
             }
             index.TryGetValue(imageName, out var found);
             return found;
+        }
+
+        Wz_Node packs;
+
+        // 원본은 Base.wz 를 열 때 Packs 의 *.ms, *.mn 도 읽고, 같은 이름은 뒤에 읽은
+        // 것이 덮는다(`MainForm.openWz`, `Ms_File.GetDirTree`). 읽지 못한 팩은 원본처럼
+        // 실패한다. 건너뛰면 그 이미지가 없는 기대값이 조용히 만들어진다.
+        Wz_Node Packs()
+        {
+            if (packs != null) return packs;
+            var st = new Wz_Structure();
+            var dir = Path.Combine(root, "Packs");
+            if (Directory.Exists(dir))
+            {
+                foreach (var ext in new[] { ".ms", ".mn" })
+                    foreach (var file in Directory.GetFiles(dir, "*" + ext))
+                        st.LoadMsFile(file);
+            }
+            return packs = st.WzNode ?? new Wz_Node("Packs");
         }
 
         // `_outlink`/`source` 는 이미지 노드 자체를 캐시하지 않고 매번 찾는다.
