@@ -70,7 +70,8 @@ tailscale serve --bg --https=8443 --set-path=/ http://127.0.0.1:52187
 tailscale serve --https=8443 --set-path=/ off    # 끄기
 ```
 
-* 주소는 `https://<기계 이름>.<tailnet 이름>.ts.net/mcp` 가 된다. 인증서는 tailscale 이 붙인다
+* 주소는 443 으로 열었으면 `https://<기계 이름>.<tailnet 이름>.ts.net/mcp`, 8443 으로 열었으면
+  `https://<기계 이름>.<tailnet 이름>.ts.net:8443/mcp` 가 된다. 인증서는 tailscale 이 붙인다
   (관리 콘솔에서 HTTPS 인증서를 켜 둬야 한다).
 * `tailscale serve` 는 들어온 `Host` 를 그대로 넘긴다. 그래서 `allowed_hosts` 에 그 이름을
   적어야 한다. 적지 않으면 데몬이 4xx 로 거부한다(DNS 리바인딩 방어). 8443 처럼 포트가 붙어도
@@ -89,6 +90,8 @@ tailscale serve --https=8443 --set-path=/ off    # 끄기
 ## 3. 에이전트 설정
 
 토큰은 1 의 토큰 파일 내용이다. 토큰을 저장소·채팅에 붙이지 않는다. 환경 변수로 넘긴다.
+
+아래 예시 주소는 443 기준이다. 8443 으로 열었으면 주소마다 `.ts.net` 뒤에 `:8443` 을 붙인다.
 
 Claude Code: 헤더를 작은따옴표로 넘기면 설정에는 `${WZ_MCP_TOKEN}` 글자만 저장되고, Claude Code 가
 실행될 때 환경 변수에서 읽는다. 환경 변수가 없으면 401 이다. 큰따옴표로 넘기면 셸이 토큰 값을 펼쳐
@@ -164,25 +167,40 @@ tailnet 으로 붙어 `tools/list` 와 `wz_node_list` 가 되는지는 데몬을
    ```
 
    Mac 의 Tailscale 1.106.4(App Store)는 받는 `Downloads` 폴더를 심볼릭 링크라며 Taildrop 파일을
-   거부한다(tailscale/tailscale#23016). 고친 버전을 받기 전에는 Mac 에서 만든 일회용 공개 열쇠로
-   토큰을 암호화해 옮긴다. 암호문은 남이 봐도 토큰을 알 수 없지만, 공개 열쇠가 중간에 바뀌면 소용이
-   없으니 자기 기기 사이로만 주고받는다. 개인 열쇠는 Mac 밖으로 내보내지 않는다. 아래 명령은 OpenSSL 3 에서 확인했다(Windows 는 Git for Windows 의 `openssl`).
+   거부한다(tailscale/tailscale#23016). 막히는 것은 Mac 이 받는 쪽이고, Mac 에서 보내는 것은 된다.
+   고친 버전을 받기 전에는 Mac 에서 만든 일회용 공개 열쇠로 토큰을 암호화해 옮긴다.
+
+   - 공개 열쇠(`wz-tmp.pub`)는 Mac 에서 Windows 로 Taildrop 으로 보낸다(되는 방향). 중간에 바뀌면
+     소용이 없으니 자기 기기 사이로만 보낸다.
+   - 암호문은 Mac 의 개인 열쇠로만 풀리니 어떤 경로로 옮겨도 된다. Windows 에서 base64 글(약 512자)로
+     바꿔 클립보드에 두고, 자기에게 보내는 메모 같은 아무 경로로 Mac 클립보드까지 옮긴다.
+   - 개인 열쇠(`wz-tmp.key`)는 Mac 밖으로 내보내지 않는다.
+
+   아래 명령은 OpenSSL 3 에서 확인했다(Windows 는 Git for Windows 의 `openssl`).
 
    ```sh
-   # Mac: 열쇠를 만들고 wz-tmp.pub 만 Windows 로 보낸다
+   # Mac: 열쇠를 만들고 wz-tmp.pub 를 Windows 로 보낸다
    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out wz-tmp.key
    openssl pkey -in wz-tmp.key -pubout -out wz-tmp.pub
-   # Windows: 토큰을 암호화하고 mcp-token.enc 를 Mac 으로 보낸다
+   tailscale file cp wz-tmp.pub <windows 이름>:
+   # Windows(PowerShell): 받은 wz-tmp.pub 로 토큰을 암호화하고 base64 글을 클립보드에 둔다
    openssl pkeyutl -encrypt -pubin -inkey wz-tmp.pub -pkeyopt rsa_padding_mode:oaep -in <토큰 파일> -out mcp-token.enc
-   # Mac: 풀어서 2 단계처럼 읽은 뒤 열쇠와 파일을 모두 지운다
+   openssl base64 -A -in mcp-token.enc | clip
+   # Mac: 옮긴 base64 글을 클립보드에 둔 채로 되돌리고 푼다
+   pbpaste | openssl base64 -d -A -out mcp-token.enc
    openssl pkeyutl -decrypt -inkey wz-tmp.key -pkeyopt rsa_padding_mode:oaep -in mcp-token.enc -out mcp-token
+   rm -- wz-tmp.key wz-tmp.pub mcp-token.enc
    ```
+
+   이때 아래 Mac 2 단계의 `token_file` 은 `~/Downloads` 가 아니라 방금 푼 `mcp-token` 의 경로다.
+   Windows 에 남은 `wz-tmp.pub`·`mcp-token.enc` 도 지운다.
 
 ### Mac(접속)
 
 1. `tailscale status` 에 Windows PC 가 보이는지 본다.
 2. 받은 토큰 파일을 확인한다. Mac 용 Tailscale 앱은 받은 파일을 `~/Downloads` 에 저장하고, CLI 만
-   쓴다면 `tailscale file get ~/Downloads` 로 꺼낸다. 실제로 받은 그 파일 경로를 변수 하나에 담아
+   쓴다면 `tailscale file get ~/Downloads` 로 꺼낸다. 위 일회용 열쇠로 옮겼으면 푼 `mcp-token` 이 그
+   파일이다. 실제로 받은 그 파일 경로를 변수 하나에 담아
    (이름에 공백이 있어도 되게 따옴표로 쓴다) 읽는다. 예전 토큰이 남아 있으면 새 파일을 확인한 것처럼
    보이니 먼저 `WZ_MCP_TOKEN` 을 지운다. 읽기가 성공하고 값이 비어 있지 않을 때만 토큰을 내보낸 뒤 그
    파일만 지운다. 오류가 나면 다음 단계로 가지 않고 받은 파일을 다시 확인한다. 토큰을 명령줄에 직접
@@ -204,7 +222,7 @@ tailnet 으로 붙어 `tools/list` 와 `wz_node_list` 가 되는지는 데몬을
    를 본다.
 
    ```sh
-   curl -s -o /dev/null -w '%{http_code}\n' https://<windows 이름>/mcp
+   curl -s -o /dev/null -w '%{http_code}\n' https://<windows 이름>/mcp    # 8443 이면 <windows 이름>:8443
    ```
 
 4. 토큰을 넣어 `initialize` 를 보내 `allowed_hosts` 를 본다. `200` 이면 맞고, `403` 이면
