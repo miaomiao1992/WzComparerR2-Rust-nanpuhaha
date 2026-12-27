@@ -318,7 +318,7 @@ impl Engine {
                 key,
             })
         });
-        let set = Arc::new(PackSet::open(&paths, pack_files));
+        let set = Arc::new(PackSet::open(&paths, pack_files, cx)?);
         cx.check_cancelled()?;
         self.misses.fetch_add(set.len() as u64, Ordering::Relaxed);
         let mut slots = self.lock_packs();

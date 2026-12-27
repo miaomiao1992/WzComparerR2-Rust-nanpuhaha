@@ -52,10 +52,17 @@ pub fn files(data_root: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// 팩들의 디렉터리 트리를 읽는다. 엔트리 테이블을 모두 풀어야 해서 여러 스레드로 나눈다. 팩은 트리를
 /// 읽는 대로 닫으므로 팩이 많아도 함께 열린 파일은 스레드 수만큼이다. 결과는 `files` 순서다.
-pub fn read_trees(files: &[PathBuf]) -> Vec<WzResult<DirTree>> {
+///
+/// 팩을 열기 전마다 `cancelled` 를 본다. 참이면 남은 팩을 열지 않고 `None` 이다.
+pub fn read_trees(
+    files: &[PathBuf],
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<WzResult<DirTree>>> {
     files
         .par_iter()
-        .map(|path| WzArchive::open(path)?.read_tree())
+        .map(|path| {
+            (!cancelled()).then(|| WzArchive::open(path).and_then(|archive| archive.read_tree()))
+        })
         .collect()
 }
 
@@ -71,6 +78,26 @@ pub fn folder_of(file: &Path) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_read_opens_no_more_packs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let files = vec![PathBuf::from("없는 팩.ms"); 64];
+        let read = |cancelled: &(dyn Fn() -> bool + Sync)| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap()
+                .install(|| read_trees(&files, cancelled))
+        };
+        assert_eq!(read(&|| false).map(|trees| trees.len()), Some(64));
+
+        let asked = AtomicUsize::new(0);
+        let trees = read(&|| asked.fetch_add(1, Ordering::Relaxed) >= 3);
+        assert!(trees.is_none());
+        assert_eq!(asked.into_inner(), 4);
+    }
 
     #[test]
     fn folder_of_needs_a_number() {

@@ -378,7 +378,7 @@ impl PackImages for OwnPacks {
     fn images(&self, group: &str) -> Vec<(String, PathBuf, u64)> {
         let trees = self.trees.get_or_init(|| {
             let files = wz_core::packs::files(&self.root).unwrap_or_default();
-            let trees = wz_core::packs::read_trees(&files);
+            let trees = wz_core::packs::read_trees(&files, &|| false).unwrap_or_default();
             files
                 .into_iter()
                 .zip(trees)

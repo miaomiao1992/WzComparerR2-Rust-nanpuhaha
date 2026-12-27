@@ -128,10 +128,15 @@ pub(crate) struct PackSet {
 }
 
 impl PackSet {
-    /// `packs` 는 `files` 순서이고, 열쇠를 만들지 못한 팩은 `None` 이다.
-    pub(crate) fn open(files: &[PathBuf], packs: impl Iterator<Item = Option<PackFile>>) -> Self {
+    /// `packs` 는 `files` 순서이고, 열쇠를 만들지 못한 팩은 `None` 이다. 팩을 열기 전마다 `cx` 의 취소를 본다.
+    pub(crate) fn open(
+        files: &[PathBuf],
+        packs: impl Iterator<Item = Option<PackFile>>,
+        cx: &OpContext,
+    ) -> Result<Self, AppError> {
         let mut set = Self::default();
-        let trees = wz_core::packs::read_trees(files);
+        let trees = wz_core::packs::read_trees(files, &|| cx.is_cancelled())
+            .ok_or_else(AppError::cancelled)?;
         for ((file, pack), tree) in files.iter().zip(packs).zip(trees) {
             let tree = tree.map_err(AppError::from).and_then(|tree| {
                 let pack = pack.ok_or_else(|| AppError::internal("파일을 확인할 수 없다"))?;
@@ -148,7 +153,7 @@ impl PackSet {
                 }
             }
         }
-        set
+        Ok(set)
     }
 
     /// 읽은 팩 수.
