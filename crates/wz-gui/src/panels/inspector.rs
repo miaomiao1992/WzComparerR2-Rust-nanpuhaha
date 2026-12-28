@@ -948,12 +948,14 @@ mod tests {
         let (main, _) = corpus_builder::outlink_mob_pkg1();
         std::fs::write(&pack, main).unwrap();
         let arch = std::sync::Arc::new(wz_core::WzArchive::open(&pack).unwrap());
-        let mut state = AppState::default();
-        state.tree = Some(arch.read_tree().unwrap());
+        let mut state = AppState {
+            tree: Some(arch.read_tree().unwrap()),
+            archive_path: Some(pack),
+            ..Default::default()
+        };
         *state.shared_archive.lock().unwrap() = Some(std::sync::Arc::clone(&arch));
-        state.archive_path = Some(pack);
         let ctx = egui::Context::default();
-        let mut frame = |state: &mut AppState| {
+        let frame = |state: &mut AppState| {
             ctx.run_ui(egui::RawInput::default(), |ui| show(ui, state))
                 .drop_without_applying_deltas();
             let cache = state.inner_save.as_ref().unwrap();
