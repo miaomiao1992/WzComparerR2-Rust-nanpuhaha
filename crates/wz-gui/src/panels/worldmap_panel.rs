@@ -213,7 +213,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     // ── 입력: 휠 줌 / 드래그 팬 ──
     let pointer = response.hover_pos();
     if response.hovered() {
-        let scroll = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+        // 휠은 줌에 쓰고 비워 두어 이 패널을 감싼 스크롤(#195)이 함께 움직이지 않게 한다.
+        let scroll = ui
+            .ctx()
+            .input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta).y);
         if scroll.abs() > 0.0 {
             if let Some(pos) = pointer {
                 let cursor = to_logical(pos);

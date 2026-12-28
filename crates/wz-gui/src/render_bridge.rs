@@ -592,7 +592,9 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         state.viewport_last_pos = None;
     }
     if resp.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        // 휠은 확대·축소에 쓴다. 다 읽은 뒤 비워 두어, 뷰포트를 감싼 패널 스크롤(#195)이 같은 휠로
+        // 함께 움직이지 않게 한다(egui 의 ScrollArea 는 내용을 그린 뒤 이 값을 읽는다).
+        let scroll = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta).y);
         if scroll != 0.0 {
             let factor = if scroll > 0.0 { 1.1 } else { 1.0 / 1.1 };
             state.camera.zoom = (state.camera.zoom * factor).clamp(0.1, 10.0);

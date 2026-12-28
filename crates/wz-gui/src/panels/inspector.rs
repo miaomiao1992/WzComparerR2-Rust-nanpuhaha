@@ -915,6 +915,61 @@ mod tests {
         assert!(inner_save_target(&tree, &arch, "/0100100.img/nope").is_none());
     }
 
+    /// 패널 스크롤 안의 맵처럼 휠을 쓰는 곳이 휠 값을 비우면 패널은 움직이지 않는다(#195). 비우지
+    /// 않으면 움직인다. 맵 뷰포트·월드맵이 이 방식에 기댄다.
+    #[test]
+    fn wheel_taken_by_content_does_not_scroll_the_panel() {
+        let offset_after_wheel = |take: bool| {
+            let ctx = egui::Context::default();
+            let mut offset = 0.0;
+            for wheel in [false, false, true, false] {
+                let pos = egui::pos2(100.0, 50.0);
+                let mut events = vec![egui::Event::PointerMoved(pos)];
+                if wheel {
+                    events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -120.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    });
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let out = egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let (_, resp) = ui.allocate_exact_size(
+                                    egui::vec2(300.0, 200.0),
+                                    egui::Sense::hover(),
+                                );
+                                if take && resp.hovered() {
+                                    ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta));
+                                }
+                                ui.allocate_space(egui::vec2(300.0, 2000.0));
+                            });
+                        offset = out.state.unclamped_offset().y;
+                    });
+                })
+                .drop_without_applying_deltas();
+            }
+            offset
+        };
+        assert!(
+            offset_after_wheel(false) > 0.0,
+            "비우지 않으면 패널이 스크롤된다"
+        );
+        assert_eq!(offset_after_wheel(true), 0.0);
+    }
+
     /// 저장 대화상자는 마지막으로 저장한 폴더에서 열고, 그 전에는 홈 폴더에서 연다(#195).
     #[test]
     fn save_dialog_starts_outside_the_game_data() {
