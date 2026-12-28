@@ -263,8 +263,31 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                             save_row(ui, state, &sel, true, &arch, &node, &node);
                         }
                     }
-                } else if let Some(inner) = inner_save_target(tree, &arch, &sel) {
+                } else if let Some(inner) = {
                     // 이미지 안 노드(`stand`, `stand/0` …)를 골랐을 때도 저장 버튼을 그린다(#195).
+                    // 이미지는 고른 노드나 파일이 바뀔 때만 다시 파싱한다(매 프레임 파싱하지 않게).
+                    // 아카이브는 약한 참조로 비교한다: 닫힌 아카이브의 주소를 새 아카이브가 다시 써도
+                    // 옛 결과를 쓰지 않는다.
+                    let same_archive = |weak: &std::sync::Weak<wz_core::WzArchive>| {
+                        weak.upgrade()
+                            .is_some_and(|old| std::sync::Arc::ptr_eq(&old, &arch))
+                    };
+                    match &state.inner_save {
+                        Some(cache) if cache.sel == sel && same_archive(&cache.archive) => {
+                            cache.target.clone()
+                        }
+                        _ => {
+                            let target =
+                                inner_save_target(tree, &arch, &sel).map(std::sync::Arc::new);
+                            state.inner_save = Some(crate::state::InnerSaveCache {
+                                sel: sel.clone(),
+                                archive: std::sync::Arc::downgrade(&arch),
+                                target: target.clone(),
+                            });
+                            target
+                        }
+                    }
+                } {
                     ui.separator();
                     save_row(
                         ui,
@@ -601,7 +624,8 @@ fn node_children(node: &wz_core::image::Node) -> impl Iterator<Item = &wz_core::
 }
 
 /// 이미지 안에서 고른 노드와 그 이미지.
-struct InnerTarget {
+#[derive(Debug)]
+pub(crate) struct InnerTarget {
     image_root: wz_core::image::Node,
     node: wz_core::image::Node,
     /// 이미지 안 경로의 조각마다 같은 이름이 하나뿐이었는지([`descend`]).
@@ -913,6 +937,36 @@ mod tests {
         assert!(frame.node.first_canvas().is_some());
         assert!(inner_save_target(&tree, &arch, "/0100100.img").is_none());
         assert!(inner_save_target(&tree, &arch, "/0100100.img/nope").is_none());
+    }
+
+    /// 이미지 안 노드를 고른 동안에는 이미지를 한 번만 파싱한다: 다음 프레임은 같은 대상을 쓰고,
+    /// 다른 노드를 고르면 새로 만든다.
+    #[test]
+    fn inner_save_target_is_parsed_once_per_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("Mob_000.wz");
+        let (main, _) = corpus_builder::outlink_mob_pkg1();
+        std::fs::write(&pack, main).unwrap();
+        let arch = std::sync::Arc::new(wz_core::WzArchive::open(&pack).unwrap());
+        let mut state = AppState::default();
+        state.tree = Some(arch.read_tree().unwrap());
+        *state.shared_archive.lock().unwrap() = Some(std::sync::Arc::clone(&arch));
+        state.archive_path = Some(pack);
+        let ctx = egui::Context::default();
+        let mut frame = |state: &mut AppState| {
+            ctx.run_ui(egui::RawInput::default(), |ui| show(ui, state))
+                .drop_without_applying_deltas();
+            let cache = state.inner_save.as_ref().unwrap();
+            std::sync::Arc::clone(cache.target.as_ref().unwrap())
+        };
+        state.selected = Some("/0100100.img/move".into());
+        let first = frame(&mut state);
+        assert_eq!(&*first.node.name, "move");
+        assert!(std::sync::Arc::ptr_eq(&first, &frame(&mut state)));
+        state.selected = Some("/0100100.img/move/0".into());
+        let other = frame(&mut state);
+        assert_eq!(&*other.node.name, "0");
+        assert!(!std::sync::Arc::ptr_eq(&first, &other));
     }
 
     /// 패널 스크롤 안의 맵처럼 휠을 쓰는 곳이 휠 값을 비우면 패널은 움직이지 않는다(#195). 비우지

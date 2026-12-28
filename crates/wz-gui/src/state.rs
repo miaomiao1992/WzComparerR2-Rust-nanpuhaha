@@ -16,6 +16,17 @@ use wz_render::GpuKey;
 
 /// 맵 이미지 로딩 결과 (워커 스레드 → UI 스레드).
 /// 맵 툴팁 영역 + String/ToolTipHelp 설명.
+/// [`AppState::inner_save`]: 이미지 안에서 고른 노드의 저장 대상을 고른 경로·아카이브별로 한 번만 만든다.
+#[derive(Debug)]
+pub struct InnerSaveCache {
+    /// 고른 트리 경로.
+    pub sel: String,
+    /// 그때의 아카이브. 닫히면 다시 만든다.
+    pub archive: std::sync::Weak<WzArchive>,
+    /// 저장 대상(찾지 못했으면 `None`).
+    pub target: Option<Arc<crate::panels::inspector::InnerTarget>>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct MapTooltipView {
     pub x1: i32,
@@ -367,6 +378,8 @@ pub struct AppState {
     pub tooltip_for: Option<String>,
     /// 마지막으로 저장한 폴더. 저장 대화상자를 여기서 연다(없으면 홈 폴더, #195).
     pub last_save_dir: Mutex<Option<std::path::PathBuf>>,
+    /// 이미지 안에서 고른 노드의 저장 대상. 고른 노드나 파일이 바뀔 때만 이미지를 다시 파싱한다(#195).
+    pub inner_save: Option<InnerSaveCache>,
     pub tooltip_bitmap: Option<(u32, u32, Vec<u8>)>,
     pub tooltip_texture: Option<egui::TextureHandle>,
     pub db2_rows: Vec<wz_db::Db2Row>,
@@ -590,6 +603,7 @@ impl Default for AppState {
             chara_potentials_input: String::new(),
             tooltip_for: None,
             last_save_dir: Mutex::new(None),
+            inner_save: None,
             tooltip_bitmap: None,
             tooltip_texture: None,
             db2_rows: Vec::new(),
