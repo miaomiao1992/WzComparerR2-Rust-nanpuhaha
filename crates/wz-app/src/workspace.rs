@@ -500,21 +500,9 @@ pub(crate) fn value_type(node: &Node) -> &'static str {
         .map_or("Property", ImageValue::type_name)
 }
 
-/// 이미지 노드의 자식. 중첩 `Property` 는 `value` 안에, 캔버스·원시 데이터·비디오는 앞에 붙은
-/// 메타데이터 속성(`sub_property`) 안에 자식을 갖는다.
+/// 이미지 노드의 자식([`Node::node_children`]: GUI 인스펙터와 같은 규칙).
 pub(crate) fn node_children(node: &Node) -> impl Iterator<Item = &Node> {
-    let inner = match &node.value {
-        Some(ImageValue::Property(inner)) => inner.children.as_slice(),
-        Some(ImageValue::Png(png)) => sub_children(png.sub_property.as_deref()),
-        Some(ImageValue::RawData(raw)) => sub_children(raw.sub_property.as_deref()),
-        Some(ImageValue::Video(video)) => sub_children(video.sub_property.as_deref()),
-        _ => &[],
-    };
-    inner.iter().chain(node.children.iter())
-}
-
-fn sub_children(sub: Option<&Node>) -> &[Node] {
-    sub.map_or(&[], |sub| sub.children.as_slice())
+    node.node_children()
 }
 
 /// 디렉터리 바로 아래 이미지들(이름 순서는 [`children`] 과 같다).

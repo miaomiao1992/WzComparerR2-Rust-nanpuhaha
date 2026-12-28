@@ -606,23 +606,6 @@ fn split_image_path(sel: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// 이미지 안 노드의 자식. 트리(`node.list`)와 같은 규칙이다: 중첩 `Property` 는 값 안에, 캔버스 등은
-/// 메타데이터 속성(`sub_property`) 안에 자식이 있다.
-fn node_children(node: &wz_core::image::Node) -> impl Iterator<Item = &wz_core::image::Node> {
-    use wz_core::image::ImageValue;
-    fn sub(sub: Option<&wz_core::image::Node>) -> &[wz_core::image::Node] {
-        sub.map_or(&[], |n| n.children.as_slice())
-    }
-    let inner = match &node.value {
-        Some(ImageValue::Property(p)) => p.children.as_slice(),
-        Some(ImageValue::Png(png)) => sub(png.sub_property.as_deref()),
-        Some(ImageValue::RawData(raw)) => sub(raw.sub_property.as_deref()),
-        Some(ImageValue::Video(video)) => sub(video.sub_property.as_deref()),
-        _ => &[],
-    };
-    inner.iter().chain(node.children.iter())
-}
-
 /// 이미지 안에서 고른 노드와 그 이미지.
 #[derive(Debug)]
 pub(crate) struct InnerTarget {
@@ -653,7 +636,8 @@ fn inner_save_target(
     })
 }
 
-/// 이미지 `root` 안의 `inner`(`stand/0`) 노드와, 조각마다 같은 이름이 하나뿐이었는지. 같은 이름이
+/// 이미지 `root` 안의 `inner`(`stand/0`) 노드와, 조각마다 같은 이름이 하나뿐이었는지. 자식은 트리와
+/// 같은 [`wz_core::image::Node::node_children`] 로 찾는다. 같은 이름이
 /// 여럿이면 가상 경로 연산(`wz-app`)처럼 마지막 것을 고른다.
 fn descend<'a>(
     root: &'a wz_core::image::Node,
@@ -662,7 +646,7 @@ fn descend<'a>(
     let mut node = root;
     let mut unique = true;
     for seg in inner.split('/').filter(|s| !s.is_empty()) {
-        let mut found = node_children(node).filter(|c| &*c.name == seg);
+        let mut found = node.node_children().filter(|c| &*c.name == seg);
         let first = found.next()?;
         node = match found.last() {
             Some(last) => {
@@ -905,7 +889,7 @@ mod tests {
         assert_eq!(&*frame.name, "1");
         let (dup, unique) = descend(&root, "dup").unwrap();
         assert!(!unique);
-        assert_eq!(&*node_children(dup).next().unwrap().name, "b");
+        assert_eq!(&*dup.node_children().next().unwrap().name, "b");
         assert!(descend(&root, "missing").is_none());
         let (same, unique) = descend(&root, "").unwrap();
         assert!(std::ptr::eq(same, &root) && unique);

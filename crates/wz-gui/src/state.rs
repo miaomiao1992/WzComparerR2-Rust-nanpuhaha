@@ -14,8 +14,6 @@ use wz_db::MapData;
 use wz_render::camera::Camera2D;
 use wz_render::GpuKey;
 
-/// 맵 이미지 로딩 결과 (워커 스레드 → UI 스레드).
-/// 맵 툴팁 영역 + String/ToolTipHelp 설명.
 /// [`AppState::inner_save`]: 이미지 안에서 고른 노드의 저장 대상을 고른 경로·아카이브별로 한 번만 만든다.
 #[derive(Debug)]
 pub struct InnerSaveCache {
@@ -27,6 +25,8 @@ pub struct InnerSaveCache {
     pub target: Option<Arc<crate::panels::inspector::InnerTarget>>,
 }
 
+/// 맵 이미지 로딩 결과 (워커 스레드 → UI 스레드).
+/// 맵 툴팁 영역 + String/ToolTipHelp 설명.
 #[derive(Debug, Clone, Default)]
 pub struct MapTooltipView {
     pub x1: i32,

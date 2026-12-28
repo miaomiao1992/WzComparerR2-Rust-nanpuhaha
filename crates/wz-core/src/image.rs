@@ -284,6 +284,25 @@ impl Node {
         }
     }
 
+    /// 트리·가상 경로가 보는 이 노드의 자식. 중첩 `Property` 는 `value` 안에, 캔버스·원시 데이터·비디오는
+    /// 앞에 붙은 메타데이터 속성(`sub_property`) 안에 자식을 갖고, 그 뒤에 직접 자식이 온다.
+    ///
+    /// `wz-app` 의 트리(`node.list`)·가상 경로와 GUI 인스펙터가 공유하는 **단일 자식 규칙**이다.
+    /// (로컬 복사본을 만들지 말고 이 메서드를 사용한다.)
+    pub fn node_children(&self) -> impl Iterator<Item = &Node> {
+        fn sub(sub: &Option<Arc<Node>>) -> &[Node] {
+            sub.as_deref().map_or(&[], |n| n.children.as_slice())
+        }
+        let inner = match &self.value {
+            Some(ImageValue::Property(inner)) => inner.children.as_slice(),
+            Some(ImageValue::Png(png)) => sub(&png.sub_property),
+            Some(ImageValue::RawData(raw)) => sub(&raw.sub_property),
+            Some(ImageValue::Video(video)) => sub(&video.sub_property),
+            _ => &[],
+        };
+        inner.iter().chain(self.children.iter())
+    }
+
     /// 이 서브트리에서 **첫 번째** `ImageValue::Png` 캔버스를 깊이 우선으로 찾는다.
     ///
     /// 순서: 노드 자신의 값 → 직접 자식 → (값이 `Property` 인 경우) 프로퍼티 자식.
