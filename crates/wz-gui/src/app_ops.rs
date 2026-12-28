@@ -132,6 +132,21 @@ pub struct UnityPreview {
     pub regions: Vec<String>,
 }
 
+/// 인스펙터가 저장할 노드와 그 출처. [`AppOps::request_canvas_png`]·[`AppOps::request_anim`] 이 받는다.
+#[derive(Debug, Clone)]
+pub struct SaveSource {
+    /// 노드가 든 파일과 그 안 가상 경로. 알면 데몬에 맡긴다(#195).
+    pub at: Option<(PathBuf, String)>,
+    /// 노드가 든 아카이브.
+    pub archive: Arc<wz_core::WzArchive>,
+    /// 그 아카이브 파일. `_outlink` 픽셀을 이 위 데이터 루트에서 찾는다.
+    pub archive_path: Option<PathBuf>,
+    /// 노드가 든 이미지. `_inlink` 를 여기서 찾는다.
+    pub image_root: wz_core::image::Node,
+    /// 저장할 노드(이미지 자체이거나 그 안 노드).
+    pub target: wz_core::image::Node,
+}
+
 /// 트리에 보일 자식 노드 하나(`node.list` 결과).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeChild {
@@ -851,21 +866,22 @@ impl AppOps {
         });
     }
 
-    /// 워커에서 `image_root` 의 첫 캔버스를 PNG 로 `out` 에 쓰고 [`OpsDone::Png`] 을 보낸다.
-    /// `canvas.export_png` 처럼 `_outlink` 등 링크를 따라간다.
+    /// 워커에서 `target`(이미지 `image_root` 또는 그 안 노드)의 첫 캔버스를 PNG 로 `out` 에 쓰고
+    /// [`OpsDone::Png`] 을 보낸다. `canvas.export_png` 처럼 `_outlink` 등 링크를 따라가고, `_inlink`
+    /// 는 `image_root` 에서 찾는다.
     ///
     /// `at`(노드가 든 파일과 가상 경로)을 알면 `canvas.export_png` 를 데몬에 맡겨 에이전트와 같은
     /// 캐시를 쓰고(#195), 데몬을 쓰지 않으면 들고 있는 파싱된 노드로 만든다.
-    pub fn request_canvas_png(
-        &self,
-        at: Option<(PathBuf, String)>,
-        archive: Arc<wz_core::WzArchive>,
-        archive_path: Option<PathBuf>,
-        image_root: wz_core::image::Node,
-        out: PathBuf,
-    ) {
+    pub fn request_canvas_png(&self, save: SaveSource, out: PathBuf) {
         let ops = self.clone();
         std::thread::spawn(move || {
+            let SaveSource {
+                at,
+                archive,
+                archive_path,
+                image_root,
+                target,
+            } = save;
             let bytes = ops
                 .saved_via_daemon(at.as_ref(), |ops, root, path| {
                     ops.export_png_via_daemon(root, path)
@@ -875,7 +891,7 @@ impl AppOps {
                         &ops.engine,
                         archive,
                         &image_root,
-                        &image_root,
+                        &target,
                         archive_path.as_deref(),
                         &Self::context(),
                     )
@@ -888,23 +904,22 @@ impl AppOps {
         });
     }
 
-    /// 워커에서 `image_root` 의 애니메이션을 GIF(`as_gif`) 또는 APNG 로 `out` 에
+    /// 워커에서 `target`(이미지 `image_root` 또는 그 안 노드)의 애니메이션을 GIF(`as_gif`) 또는 APNG 로 `out` 에
     /// 쓰고 [`OpsDone::Anim`] 을 보낸다. 프레임은 `wz export-anim` 과 같은 `wz-app` 함수가 풀고
     /// (`_outlink` 픽셀은 `archive_path` 위 데이터 루트에서 찾는다), 인코딩은 `canvas.export_anim`
     /// 과 같은 [`wz_app::ops::encode_anim`] 이다.
     ///
     /// `at` 을 알면 `canvas.export_anim` 을 데몬에 맡긴다(#195).
-    pub fn request_anim(
-        &self,
-        at: Option<(PathBuf, String)>,
-        archive: Arc<wz_core::WzArchive>,
-        archive_path: Option<PathBuf>,
-        image_root: wz_core::image::Node,
-        out: PathBuf,
-        as_gif: bool,
-    ) {
+    pub fn request_anim(&self, save: SaveSource, out: PathBuf, as_gif: bool) {
         let ops = self.clone();
         std::thread::spawn(move || {
+            let SaveSource {
+                at,
+                archive,
+                archive_path,
+                image_root,
+                target,
+            } = save;
             let bytes = ops
                 .saved_via_daemon(at.as_ref(), |ops, root, path| {
                     ops.export_anim_via_daemon(root, path, as_gif)
@@ -914,12 +929,11 @@ impl AppOps {
                         &ops.engine,
                         archive,
                         &image_root,
-                        &image_root,
+                        &target,
                         archive_path.as_deref(),
                         &Self::context(),
                     )?;
-                    wz_app::ops::encode_anim(&frames, as_gif, &image_root.name)
-                        .map(|anim| anim.bytes)
+                    wz_app::ops::encode_anim(&frames, as_gif, &target.name).map(|anim| anim.bytes)
                 });
             let result = bytes
                 .map_err(|err| err.message)
@@ -1538,22 +1552,16 @@ mod tests {
 
         let ops = AppOps::default();
         let png_out = dir.path().join("canvas.png");
-        ops.request_canvas_png(
-            None,
-            Arc::clone(&archive),
-            Some(pack.clone()),
-            move_node.clone(),
-            png_out.clone(),
-        );
+        let save = SaveSource {
+            at: None,
+            archive: Arc::clone(&archive),
+            archive_path: Some(pack.clone()),
+            image_root: image,
+            target: move_node,
+        };
+        ops.request_canvas_png(save.clone(), png_out.clone());
         let gif_out = dir.path().join("move.gif");
-        ops.request_anim(
-            None,
-            archive,
-            Some(pack.clone()),
-            move_node,
-            gif_out.clone(),
-            true,
-        );
+        ops.request_anim(save, gif_out.clone(), true);
         let (mut png_done, mut gif_done) = (false, false);
         while !(png_done && gif_done) {
             match ops
@@ -1637,23 +1645,17 @@ mod tests {
                 OpsDone::Png { result, .. } | OpsDone::Anim { result, .. } => result.unwrap(),
                 OpsDone::Children { .. } => panic!("자식 목록은 요청하지 않았다"),
             };
-            ops.request_canvas_png(
-                at.clone(),
-                Arc::clone(&archive),
-                Some(pack.clone()),
-                move_node.clone(),
-                png.clone(),
-            );
+            let save = SaveSource {
+                at: at.clone(),
+                archive: Arc::clone(&archive),
+                archive_path: Some(pack.clone()),
+                image_root: image.clone(),
+                target: move_node.clone(),
+            };
+            ops.request_canvas_png(save.clone(), png.clone());
             wait(ops);
             for (out, gif) in [(&gif, true), (&apng, false)] {
-                ops.request_anim(
-                    at.clone(),
-                    Arc::clone(&archive),
-                    Some(pack.clone()),
-                    move_node.clone(),
-                    out.clone(),
-                    gif,
-                );
+                ops.request_anim(save.clone(), out.clone(), gif);
                 wait(ops);
             }
             [png, gif, apng].map(|p| std::fs::read(p).unwrap())

@@ -365,6 +365,8 @@ pub struct AppState {
     pub chara_stats: Option<wz_avatar::CharacterStats>,
     pub chara_potentials_input: String,
     pub tooltip_for: Option<String>,
+    /// 마지막으로 저장한 폴더. 저장 대화상자를 여기서 연다(없으면 홈 폴더, #195).
+    pub last_save_dir: Mutex<Option<std::path::PathBuf>>,
     pub tooltip_bitmap: Option<(u32, u32, Vec<u8>)>,
     pub tooltip_texture: Option<egui::TextureHandle>,
     pub db2_rows: Vec<wz_db::Db2Row>,
@@ -587,6 +589,7 @@ impl Default for AppState {
             chara_stats: None,
             chara_potentials_input: String::new(),
             tooltip_for: None,
+            last_save_dir: Mutex::new(None),
             tooltip_bitmap: None,
             tooltip_texture: None,
             db2_rows: Vec::new(),
@@ -904,6 +907,27 @@ impl AppState {
         }
         self.history.record(path.clone());
         self.selected = Some(path);
+    }
+
+    /// 저장 대화상자를 열 폴더: 마지막으로 저장한 폴더, 없으면 홈 폴더(#195). 지정하지 않으면
+    /// 운영체제가 마지막에 파일을 연 폴더(게임 데이터 폴더일 수 있다)를 기본으로 잡는다.
+    pub fn save_dir(&self) -> Option<std::path::PathBuf> {
+        let last = self
+            .last_save_dir
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        last.filter(|dir| dir.is_dir()).or_else(std::env::home_dir)
+    }
+
+    /// 저장한 파일의 폴더를 다음 저장 대화상자의 시작 폴더로 기억한다.
+    pub fn remember_save_dir(&self, saved: &std::path::Path) {
+        if let Some(dir) = saved.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            *self
+                .last_save_dir
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir.to_path_buf());
+        }
     }
 }
 

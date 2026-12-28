@@ -198,10 +198,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 ui.image((texture.id(), texture.size_vec2()));
                                 if let Some((w, h, rgba)) = &state.tooltip_bitmap {
                                     if ui.button("툴팁 PNG 저장").clicked() {
-                                        if let Some(out) = rfd::FileDialog::new()
-                                            .add_filter("PNG", &["png"])
-                                            .set_file_name("tooltip.png")
-                                            .save_file()
+                                        if let Some(out) =
+                                            save_dialog(state, "PNG", &["png"], "tooltip.png")
                                         {
                                             let bytes = wz_image::encode_png_rgba8(*w, *h, rgba);
                                             let _ = std::fs::write(out, bytes);
@@ -211,30 +209,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                             }
 
                             ui.separator();
-                            ui.horizontal(|ui| {
-                                if ui.button("Canvas PNG 저장").clicked() {
-                                    save_selected_canvas(state, &sel, &arch, &node);
-                                }
-                                if ui.button("GIF 저장").clicked() {
-                                    save_selected_anim(state, &sel, &arch, &node, true);
-                                }
-                                if ui.button("APNG 저장").clicked() {
-                                    save_selected_anim(state, &sel, &arch, &node, false);
-                                }
-                                if ui.button("XML 내보내기").clicked() {
-                                    if let Some(out) = rfd::FileDialog::new()
-                                        .add_filter("XML", &["xml"])
-                                        .set_file_name("node.xml")
-                                        .save_file()
-                                    {
-                                        let xml = wz_image::export_node_to_xml(
-                                            &node,
-                                            Some(arch.source()),
-                                        );
-                                        let _ = std::fs::write(out, xml.as_bytes());
-                                    }
-                                }
-                            });
+                            save_row(ui, state, &sel, true, &arch, &node, &node);
 
                             // StringLinker 툴팁 자동 표시
                             let id_str = name.trim_end_matches(".img");
@@ -275,10 +250,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 ui.image((texture.id(), texture.size_vec2()));
                                 if let Some((w, h, rgba)) = &state.tooltip_bitmap {
                                     if ui.button("툴팁 PNG 저장").clicked() {
-                                        if let Some(out) = rfd::FileDialog::new()
-                                            .add_filter("PNG", &["png"])
-                                            .set_file_name("tooltip.png")
-                                            .save_file()
+                                        if let Some(out) =
+                                            save_dialog(state, "PNG", &["png"], "tooltip.png")
                                         {
                                             let bytes = wz_image::encode_png_rgba8(*w, *h, rgba);
                                             let _ = std::fs::write(out, bytes);
@@ -287,32 +260,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 }
                             }
                             ui.separator();
-                            ui.horizontal(|ui| {
-                                if ui.button("Canvas PNG 저장").clicked() {
-                                    save_selected_canvas(state, &sel, &arch, &node);
-                                }
-                                if ui.button("GIF 저장").clicked() {
-                                    save_selected_anim(state, &sel, &arch, &node, true);
-                                }
-                                if ui.button("APNG 저장").clicked() {
-                                    save_selected_anim(state, &sel, &arch, &node, false);
-                                }
-                                if ui.button("XML 내보내기").clicked() {
-                                    if let Some(out) = rfd::FileDialog::new()
-                                        .add_filter("XML", &["xml"])
-                                        .set_file_name("node.xml")
-                                        .save_file()
-                                    {
-                                        let xml = wz_image::export_node_to_xml(
-                                            &node,
-                                            Some(arch.source()),
-                                        );
-                                        let _ = std::fs::write(out, xml.as_bytes());
-                                    }
-                                }
-                            });
+                            save_row(ui, state, &sel, true, &arch, &node, &node);
                         }
                     }
+                } else if let Some(inner) = inner_save_target(tree, &arch, &sel) {
+                    // 이미지 안 노드(`stand`, `stand/0` …)를 골랐을 때도 저장 버튼을 그린다(#195).
+                    ui.separator();
+                    save_row(
+                        ui,
+                        state,
+                        &sel,
+                        inner.unique,
+                        &arch,
+                        &inner.image_root,
+                        &inner.node,
+                    );
                 }
             }
         }
@@ -415,11 +377,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 return;
             };
             let path = state.sound_path.clone();
-            if let Some(out) = rfd::FileDialog::new()
-                .add_filter("Audio", &["wav", "mp3", "bin"])
-                .set_file_name("sound")
-                .save_file()
-            {
+            if let Some(out) = save_dialog(state, "Audio", &["wav", "mp3", "bin"], "sound") {
                 match crate::sound_player::save_from_archive(&wz, &path, &out) {
                     Ok(msg) => state.sound_status = msg,
                     Err(e) => state.sound_status = format!("저장 오류: {e}"),
@@ -572,12 +530,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     crate::panels::avatar_panel::show(ui, state);
 }
 
-/// 고른 이미지(`sel`)가 든 파일과 그 안 경로. 데몬에 저장을 맡길 때 쓴다(#195).
+/// 고른 노드(`sel`)가 든 파일과 그 안 경로. 데몬에 저장을 맡길 때 쓴다(#195).
 ///
-/// 경로의 어느 조각이든 같은 이름이 둘 이상이면 `None` 이다. 인스펙터는 같은 이름 중 첫 이미지를
-/// 파싱해 보이지만 가상 경로 연산은 마지막 것을 고르므로, 그때는 들고 있는 파싱된 노드로 만든다.
-fn selected_at(state: &AppState, sel: &str) -> Option<(std::path::PathBuf, String)> {
-    if !state.tree.as_ref()?.path_is_unambiguous(sel) {
+/// `inner_unique` 는 이미지 안 경로의 조각마다 같은 이름이 하나뿐인지([`descend`]). 디렉터리·이미지나
+/// 이미지 안 경로에 같은 이름이 둘 이상이면 `None` 이다. 인스펙터와 가상 경로 연산이 다른 것을 고를 수
+/// 있으므로, 그때는 들고 있는 파싱된 노드로 만든다.
+fn selected_at(
+    state: &AppState,
+    sel: &str,
+    inner_unique: bool,
+) -> Option<(std::path::PathBuf, String)> {
+    let (image, _) = split_image_path(sel)?;
+    if !inner_unique || !state.tree.as_ref()?.path_is_unambiguous(image) {
         return None;
     }
     state
@@ -586,56 +550,219 @@ fn selected_at(state: &AppState, sel: &str) -> Option<(std::path::PathBuf, Strin
         .map(|root| (root, sel.to_owned()))
 }
 
-/// 고른 이미지의 첫 캔버스를 PNG 로 저장한다. `_outlink` 등 링크는 워커가 따라간다
+/// 저장 워커에 넘길 노드와 출처.
+fn save_source(
+    state: &AppState,
+    sel: &str,
+    inner_unique: bool,
+    arch: &std::sync::Arc<wz_core::WzArchive>,
+    image_root: &wz_core::image::Node,
+    node: &wz_core::image::Node,
+) -> crate::app_ops::SaveSource {
+    crate::app_ops::SaveSource {
+        at: selected_at(state, sel, inner_unique),
+        archive: std::sync::Arc::clone(arch),
+        archive_path: state.archive_path.clone(),
+        image_root: image_root.clone(),
+        target: node.clone(),
+    }
+}
+
+/// 트리 경로를 이미지 경로와 그 안 경로로 나눈다. `/Mob/0100100.img/stand/0` →
+/// (`/Mob/0100100.img`, `stand/0`), `/Mob/0100100.img` → (`/Mob/0100100.img`, ``).
+/// 이미지(`.img`) 조각이 없으면 `None`.
+fn split_image_path(sel: &str) -> Option<(&str, &str)> {
+    let mut end = 0;
+    for seg in sel.split('/') {
+        end += seg.len();
+        if seg.ends_with(".img") {
+            return Some((&sel[..end], sel[end..].trim_start_matches('/')));
+        }
+        end += 1;
+    }
+    None
+}
+
+/// 이미지 안 노드의 자식. 트리(`node.list`)와 같은 규칙이다: 중첩 `Property` 는 값 안에, 캔버스 등은
+/// 메타데이터 속성(`sub_property`) 안에 자식이 있다.
+fn node_children(node: &wz_core::image::Node) -> impl Iterator<Item = &wz_core::image::Node> {
+    use wz_core::image::ImageValue;
+    fn sub(sub: Option<&wz_core::image::Node>) -> &[wz_core::image::Node] {
+        sub.map_or(&[], |n| n.children.as_slice())
+    }
+    let inner = match &node.value {
+        Some(ImageValue::Property(p)) => p.children.as_slice(),
+        Some(ImageValue::Png(png)) => sub(png.sub_property.as_deref()),
+        Some(ImageValue::RawData(raw)) => sub(raw.sub_property.as_deref()),
+        Some(ImageValue::Video(video)) => sub(video.sub_property.as_deref()),
+        _ => &[],
+    };
+    inner.iter().chain(node.children.iter())
+}
+
+/// 이미지 안에서 고른 노드와 그 이미지.
+struct InnerTarget {
+    image_root: wz_core::image::Node,
+    node: wz_core::image::Node,
+    /// 이미지 안 경로의 조각마다 같은 이름이 하나뿐이었는지([`descend`]).
+    unique: bool,
+}
+
+/// 이미지 안 노드(`/Mob/0100100.img/stand`)를 골랐으면 그 노드와 이미지. 이미지 자체나 디렉터리를
+/// 골랐으면 `None` 이다. 링크(`_inlink`)는 이미지 전체에서 찾으므로 저장할 때 이미지를 함께 넘긴다.
+fn inner_save_target(
+    tree: &wz_core::dirtree::DirTree,
+    arch: &wz_core::WzArchive,
+    sel: &str,
+) -> Option<InnerTarget> {
+    let (image, inner) = split_image_path(sel)?;
+    if inner.is_empty() {
+        return None;
+    }
+    let image_root = arch.parse_image_at(tree.find_offset(image)?).ok()?;
+    let (node, unique) = descend(&image_root, inner)?;
+    let node = node.clone();
+    Some(InnerTarget {
+        image_root,
+        node,
+        unique,
+    })
+}
+
+/// 이미지 `root` 안의 `inner`(`stand/0`) 노드와, 조각마다 같은 이름이 하나뿐이었는지. 같은 이름이
+/// 여럿이면 가상 경로 연산(`wz-app`)처럼 마지막 것을 고른다.
+fn descend<'a>(
+    root: &'a wz_core::image::Node,
+    inner: &str,
+) -> Option<(&'a wz_core::image::Node, bool)> {
+    let mut node = root;
+    let mut unique = true;
+    for seg in inner.split('/').filter(|s| !s.is_empty()) {
+        let mut found = node_children(node).filter(|c| &*c.name == seg);
+        let first = found.next()?;
+        node = match found.last() {
+            Some(last) => {
+                unique = false;
+                last
+            }
+            None => first,
+        };
+    }
+    Some((node, unique))
+}
+
+/// 번호 붙은 자식(`0`, `1` …)이 있어 애니메이션으로 저장할 수 있는 노드인지. 그런 자식이 없으면
+/// 애니메이션 저장은 첫 그림 한 장이 된다.
+fn has_anim_frames(node: &wz_core::image::Node) -> bool {
+    node.object_children()
+        .iter()
+        .any(|c| c.name.parse::<u32>().is_ok())
+}
+
+/// 저장 대화상자. 처음에는 홈 폴더에서, 그 뒤로는 마지막으로 저장한 폴더에서 연다. 지정하지 않으면
+/// 운영체제가 마지막에 연 폴더(게임 데이터 폴더일 수 있다)를 기본으로 잡는다(#195).
+fn save_dialog(
+    state: &AppState,
+    filter: &str,
+    extensions: &[&str],
+    file_name: &str,
+) -> Option<std::path::PathBuf> {
+    let mut dialog = rfd::FileDialog::new()
+        .add_filter(filter, extensions)
+        .set_file_name(file_name);
+    if let Some(dir) = state.save_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    let out = dialog.save_file()?;
+    state.remember_save_dir(&out);
+    Some(out)
+}
+
+/// 고른 노드의 저장 버튼 줄. `image_root` 는 그 노드가 든 이미지다(이미지를 고르면 `node` 와 같다).
+fn save_row(
+    ui: &mut egui::Ui,
+    state: &AppState,
+    sel: &str,
+    inner_unique: bool,
+    arch: &std::sync::Arc<wz_core::WzArchive>,
+    image_root: &wz_core::image::Node,
+    node: &wz_core::image::Node,
+) {
+    let anim = has_anim_frames(node);
+    let anim_hint = "번호 붙은 그림이 든 노드(stand·move 등)를 고르면 애니메이션으로 저장합니다";
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                node.first_canvas().is_some(),
+                egui::Button::new("Canvas PNG 저장"),
+            )
+            .clicked()
+        {
+            save_selected_canvas(state, sel, inner_unique, arch, image_root, node);
+        }
+        for (as_gif, text) in [(true, "GIF 저장"), (false, "APNG 저장")] {
+            if ui
+                .add_enabled(anim, egui::Button::new(text))
+                .on_disabled_hover_text(anim_hint)
+                .clicked()
+            {
+                save_selected_anim(state, sel, inner_unique, arch, image_root, node, as_gif);
+            }
+        }
+        if ui.button("XML 내보내기").clicked() {
+            if let Some(out) = save_dialog(state, "XML", &["xml"], "node.xml") {
+                let xml = wz_image::export_node_to_xml(node, Some(arch.source()));
+                let _ = std::fs::write(out, xml.as_bytes());
+            }
+        }
+    });
+}
+
+/// 고른 노드의 첫 캔버스를 PNG 로 저장한다. `_outlink` 등 링크는 워커가 따라간다
 /// (`AppOps::request_canvas_png`).
 fn save_selected_canvas(
     state: &AppState,
     sel: &str,
+    inner_unique: bool,
     arch: &std::sync::Arc<wz_core::WzArchive>,
+    image_root: &wz_core::image::Node,
     node: &wz_core::image::Node,
 ) {
     if node.first_canvas().is_none() {
         return;
     }
-    let Some(out) = rfd::FileDialog::new()
-        .add_filter("PNG", &["png"])
-        .set_file_name("canvas.png")
-        .save_file()
-    else {
+    let Some(out) = save_dialog(state, "PNG", &["png"], "canvas.png") else {
         return;
     };
     state.ops.request_canvas_png(
-        selected_at(state, sel),
-        std::sync::Arc::clone(arch),
-        state.archive_path.clone(),
-        node.clone(),
+        save_source(state, sel, inner_unique, arch, image_root, node),
         out,
     );
 }
 
-/// 고른 이미지의 애니메이션을 저장한다. 파일 대화상자만 UI 스레드에서 열고, 프레임 풀기
+/// 고른 노드의 애니메이션을 저장한다. 파일 대화상자만 UI 스레드에서 열고, 프레임 풀기
 /// (`_outlink` 해석 포함)와 인코딩은 워커가 한다(`AppOps::request_anim`).
 fn save_selected_anim(
     state: &AppState,
     sel: &str,
+    inner_unique: bool,
     arch: &std::sync::Arc<wz_core::WzArchive>,
+    image_root: &wz_core::image::Node,
     node: &wz_core::image::Node,
     as_gif: bool,
 ) {
     let ext = if as_gif { "gif" } else { "png" };
     let default_name = if as_gif { "anim.gif" } else { "anim.apng.png" };
-    let Some(out) = rfd::FileDialog::new()
-        .add_filter(if as_gif { "GIF" } else { "APNG" }, &[ext])
-        .set_file_name(default_name)
-        .save_file()
-    else {
+    let Some(out) = save_dialog(
+        state,
+        if as_gif { "GIF" } else { "APNG" },
+        &[ext],
+        default_name,
+    ) else {
         return;
     };
     state.ops.request_anim(
-        selected_at(state, sel),
-        std::sync::Arc::clone(arch),
-        state.archive_path.clone(),
-        node.clone(),
+        save_source(state, sel, inner_unique, arch, image_root, node),
         out,
         as_gif,
     );
@@ -699,4 +826,105 @@ fn render_extra_tooltip_bitmap(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wz_core::image::{ImageValue, Node};
+
+    fn named(name: &str, children: Vec<Node>) -> Node {
+        let mut inner = Node::new(name);
+        inner.children = children;
+        let mut node = Node::new(name);
+        node.value = Some(ImageValue::Property(std::sync::Arc::new(inner)));
+        node
+    }
+
+    #[test]
+    fn image_paths_split_at_the_image() {
+        assert_eq!(
+            split_image_path("/Mob/0100100.img/stand/0"),
+            Some(("/Mob/0100100.img", "stand/0"))
+        );
+        assert_eq!(
+            split_image_path("/Mob/0100100.img"),
+            Some(("/Mob/0100100.img", ""))
+        );
+        assert_eq!(
+            split_image_path("/0100100.img/move"),
+            Some(("/0100100.img", "move"))
+        );
+        assert_eq!(split_image_path("/Mob"), None);
+    }
+
+    /// 이미지 안 노드를 트리와 같은 규칙으로 찾고, 같은 이름이 여럿이면 마지막 것과 false 다.
+    #[test]
+    fn descend_finds_inner_nodes_like_the_tree() {
+        let root = named(
+            "0100100.img",
+            vec![
+                named("info", vec![]),
+                named("stand", vec![Node::new("0"), Node::new("1")]),
+                named("dup", vec![Node::new("a")]),
+                named("dup", vec![Node::new("b")]),
+            ],
+        );
+        let (stand, unique) = descend(&root, "stand").unwrap();
+        assert_eq!((&*stand.name, unique), ("stand", true));
+        assert!(has_anim_frames(stand));
+        assert!(
+            !has_anim_frames(&root),
+            "이미지 자체에는 번호 붙은 자식이 없다"
+        );
+        let (frame, _) = descend(&root, "stand/1").unwrap();
+        assert_eq!(&*frame.name, "1");
+        let (dup, unique) = descend(&root, "dup").unwrap();
+        assert!(!unique);
+        assert_eq!(&*node_children(dup).next().unwrap().name, "b");
+        assert!(descend(&root, "missing").is_none());
+        let (same, unique) = descend(&root, "").unwrap();
+        assert!(std::ptr::eq(same, &root) && unique);
+    }
+
+    /// 동작 노드(`move`)를 고르면 저장할 노드는 그 노드이고 애니메이션으로 저장할 수 있다. 이미지를
+    /// 고르면 이 경로를 쓰지 않는다(이미지 자체에는 번호 붙은 그림이 없어 한 장이 된다).
+    #[test]
+    fn inner_nodes_are_save_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("Mob_000.wz");
+        let (main, _) = corpus_builder::outlink_mob_pkg1();
+        std::fs::write(&pack, main).unwrap();
+        let arch = wz_core::WzArchive::open(&pack).unwrap();
+        let tree = arch.read_tree().unwrap();
+
+        let target = inner_save_target(&tree, &arch, "/0100100.img/move").unwrap();
+        assert_eq!(&*target.node.name, "move");
+        // 이미지 루트는 파싱한 이미지 전체다(`_inlink` 를 여기서 찾는다).
+        assert!(target
+            .image_root
+            .object_children()
+            .iter()
+            .any(|c| &*c.name == "move"));
+        assert!(target.unique);
+        assert!(has_anim_frames(&target.node));
+        assert!(!has_anim_frames(&target.image_root));
+        let frame = inner_save_target(&tree, &arch, "/0100100.img/move/0").unwrap();
+        assert!(frame.node.first_canvas().is_some());
+        assert!(inner_save_target(&tree, &arch, "/0100100.img").is_none());
+        assert!(inner_save_target(&tree, &arch, "/0100100.img/nope").is_none());
+    }
+
+    /// 저장 대화상자는 마지막으로 저장한 폴더에서 열고, 그 전에는 홈 폴더에서 연다(#195).
+    #[test]
+    fn save_dialog_starts_outside_the_game_data() {
+        let state = AppState::default();
+        assert_eq!(state.save_dir(), std::env::home_dir());
+        let dir = tempfile::tempdir().unwrap();
+        state.remember_save_dir(&dir.path().join("canvas.png"));
+        assert_eq!(state.save_dir().as_deref(), Some(dir.path()));
+        // 사라진 폴더는 쓰지 않는다.
+        state.remember_save_dir(&dir.path().join("gone").join("x.png"));
+        assert_eq!(state.save_dir(), std::env::home_dir());
+    }
 }

@@ -313,92 +313,98 @@ impl eframe::App for PocApp {
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            egui::CollapsingHeader::new("비교 (Easy Compare)")
-                .default_open(false)
+            // 펼친 패널이 창보다 길면 아래(저장 버튼 등)가 화면 밖에 남으므로 세로로 스크롤한다(#195).
+            // 끌어서 스크롤하기는 egui 기본값대로 터치 화면에서만 켜져 마우스 끌기와 겹치지 않는다.
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let ctx = ui.ctx().clone();
-                    compare::show(ui, &mut self.compare, &ctx);
+                    egui::CollapsingHeader::new("비교 (Easy Compare)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            let ctx = ui.ctx().clone();
+                            compare::show(ui, &mut self.compare, &ctx);
+                        });
+                    ui.separator();
+                    inspector::show(ui, &mut self.state);
+                    ui.separator();
+                    catalog::show(ui, &mut self.state);
+                    ui.separator();
+                    egui::CollapsingHeader::new("CharaSim (장비 착용·능력치)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            chara_sim::show(ui, &self.state, &mut self.chara_sim);
+                        });
+                    ui.separator();
+                    egui::CollapsingHeader::new("오버레이 (애니메이션 층 겹치기)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            overlay_panel::show(ui, &self.state, &mut self.overlay);
+                        });
+                    ui.separator();
+                    egui::CollapsingHeader::new("Patcher (패치 생성/적용)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            patcher::show(ui, &mut self.patcher);
+                        });
+                    ui.separator();
+                    egui::CollapsingHeader::new("Config (Setting.config / FrmCustomCSS)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            config::show(ui, &mut self.config);
+                        });
+                    ui.separator();
+                    egui::CollapsingHeader::new("HelpTooltip (String/ToolTipHelp.img)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            help_tooltip::show(ui, &mut self.help_tooltip);
+                        });
+                    ui.separator();
+                    egui::CollapsingHeader::new("WzQuery (노드/문자열 검색)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            query::show(ui, &mut self.state, &mut self.query);
+                        });
+                    ui.separator();
+                    egui::CollapsingHeader::new("WorldArchive (도감/대사)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            world_archive::show(ui, &self.state, &mut self.world_archive);
+                        });
+                    ui.separator();
+                    egui::CollapsingHeader::new("SkillTooltipExport (스킬 툴팁 일괄 내보내기)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            skill_export::show(ui, &self.state, &mut self.skill_export);
+                        });
+                    ui.separator();
+                    egui::CollapsingHeader::new("Updater (업데이트 계획)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            updater::show(ui, &mut self.updater);
+                        });
+                    ui.separator();
+                    egui::CollapsingHeader::new("Network (클라이언트/루프백)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            network::show(ui, &mut self.network);
+                        });
+                    ui.separator();
+                    egui::CollapsingHeader::new("Unity Classic World (폴더 탐색·그림)")
+                        .default_open(false)
+                        .open(std::mem::take(&mut self.unity_show).then_some(true))
+                        .show(ui, |ui| {
+                            unity_panel::show(ui, &mut self.unity);
+                        });
+                    ui.separator();
+                    egui::CollapsingHeader::new("LuaConsole (편집기·실행)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            lua_console::show(ui, &mut self.lua_console);
+                        });
+                    ui.separator();
+                    ui.heading("맵 뷰포트");
+                    viewport::show(ui, &mut self.state);
                 });
-            ui.separator();
-            inspector::show(ui, &mut self.state);
-            ui.separator();
-            catalog::show(ui, &mut self.state);
-            ui.separator();
-            egui::CollapsingHeader::new("CharaSim (장비 착용·능력치)")
-                .default_open(false)
-                .show(ui, |ui| {
-                    chara_sim::show(ui, &self.state, &mut self.chara_sim);
-                });
-            ui.separator();
-            egui::CollapsingHeader::new("오버레이 (애니메이션 층 겹치기)")
-                .default_open(false)
-                .show(ui, |ui| {
-                    overlay_panel::show(ui, &self.state, &mut self.overlay);
-                });
-            ui.separator();
-            egui::CollapsingHeader::new("Patcher (패치 생성/적용)")
-                .default_open(false)
-                .show(ui, |ui| {
-                    patcher::show(ui, &mut self.patcher);
-                });
-            ui.separator();
-            egui::CollapsingHeader::new("Config (Setting.config / FrmCustomCSS)")
-                .default_open(false)
-                .show(ui, |ui| {
-                    config::show(ui, &mut self.config);
-                });
-            ui.separator();
-            egui::CollapsingHeader::new("HelpTooltip (String/ToolTipHelp.img)")
-                .default_open(false)
-                .show(ui, |ui| {
-                    help_tooltip::show(ui, &mut self.help_tooltip);
-                });
-            ui.separator();
-            egui::CollapsingHeader::new("WzQuery (노드/문자열 검색)")
-                .default_open(false)
-                .show(ui, |ui| {
-                    query::show(ui, &mut self.state, &mut self.query);
-                });
-            ui.separator();
-            egui::CollapsingHeader::new("WorldArchive (도감/대사)")
-                .default_open(false)
-                .show(ui, |ui| {
-                    world_archive::show(ui, &self.state, &mut self.world_archive);
-                });
-            ui.separator();
-            egui::CollapsingHeader::new("SkillTooltipExport (스킬 툴팁 일괄 내보내기)")
-                .default_open(false)
-                .show(ui, |ui| {
-                    skill_export::show(ui, &self.state, &mut self.skill_export);
-                });
-            ui.separator();
-            egui::CollapsingHeader::new("Updater (업데이트 계획)")
-                .default_open(false)
-                .show(ui, |ui| {
-                    updater::show(ui, &mut self.updater);
-                });
-            ui.separator();
-            egui::CollapsingHeader::new("Network (클라이언트/루프백)")
-                .default_open(false)
-                .show(ui, |ui| {
-                    network::show(ui, &mut self.network);
-                });
-            ui.separator();
-            egui::CollapsingHeader::new("Unity Classic World (폴더 탐색·그림)")
-                .default_open(false)
-                .open(std::mem::take(&mut self.unity_show).then_some(true))
-                .show(ui, |ui| {
-                    unity_panel::show(ui, &mut self.unity);
-                });
-            ui.separator();
-            egui::CollapsingHeader::new("LuaConsole (편집기·실행)")
-                .default_open(false)
-                .show(ui, |ui| {
-                    lua_console::show(ui, &mut self.lua_console);
-                });
-            ui.separator();
-            ui.heading("맵 뷰포트");
-            viewport::show(ui, &mut self.state);
         });
 
         if options::show(ui.ctx(), &mut self.options) {
