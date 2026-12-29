@@ -917,9 +917,11 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
     }
 
     if let Some(tex) = &state.viewport_texture {
-        ui.add(egui::Image::new(tex).max_width(state.viewport_size.0 as f32));
+        // 휠·끌기·클릭·덧그림이 모두 `resp.rect` 기준이므로 그림도 그 자리에 그린다(#195).
+        // `ui.add` 는 입력 영역 아래에 자리를 새로 잡는다.
+        egui::Image::new(tex).paint_at(ui, resp.rect);
     } else {
-        ui.label("(뷰포트 렌더링 대기)");
+        ui.put(resp.rect, egui::Label::new("(뷰포트 렌더링 대기)"));
     }
 
     // 라이프 이름 (원본과 같이 NPC/몹 머리 위에 표시)
@@ -1057,4 +1059,197 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         "카메라: pos=({:.1},{:.1}) zoom={:.2}  (드래그=팬, 휠=줌)",
         state.camera.center.x, state.camera.center.y, state.camera.zoom
     ));
+}
+
+#[cfg(test)]
+mod viewport_input_tests {
+    use super::*;
+
+    /// 패널 스크롤 안에 뷰포트를 두고, 화면에 보이는 맵 그림 한가운데에 포인터를 올린 채
+    /// `events` 를 보낸다.
+    fn input_on_the_picture(
+        setup: impl Fn(&mut AppState),
+        events: impl Fn(egui::Pos2) -> Vec<Vec<egui::Event>>,
+    ) -> Outcome {
+        let ctx = egui::Context::default();
+        let mut state = AppState::default();
+        let size = state.viewport_size;
+        let texture = ctx.load_texture(
+            "viewport",
+            egui::ColorImage::filled([size.0 as usize, size.1 as usize], egui::Color32::GRAY),
+            egui::TextureOptions::LINEAR,
+        );
+        let id = texture.id();
+        state.viewport_texture = Some(texture);
+        state.viewport_dirty = false;
+        setup(&mut state);
+
+        let mut offset = 0.0;
+        let mut texts = Vec::new();
+        let mut picture = egui::Rect::NOTHING;
+        let mut frame = |state: &mut AppState, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 1400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let scroll = egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.allocate_space(egui::vec2(300.0, 100.0));
+                            render_viewport(ui, state);
+                            ui.allocate_space(egui::vec2(300.0, 3000.0));
+                        });
+                    offset = scroll.state.unclamped_offset().y;
+                });
+            });
+            if let Some(shape) = out.shapes.iter().find(|s| s.shape.texture_id() == id) {
+                picture = shape.shape.visual_bounding_rect();
+            }
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            out.drop_without_applying_deltas();
+            (offset, picture, texts.clone())
+        };
+
+        let (_, picture, _) = frame(&mut state, Vec::new());
+        let center = picture.center();
+        for _ in 0..2 {
+            frame(&mut state, vec![egui::Event::PointerMoved(center)]);
+        }
+        for batch in events(center) {
+            frame(&mut state, batch);
+        }
+        // 휠 값은 여러 프레임에 나눠 온다. 다 올 때까지 돌린다.
+        let (mut offset, mut texts) = (0.0, Vec::new());
+        for _ in 0..30 {
+            (offset, _, texts) = frame(&mut state, Vec::new());
+        }
+        Outcome {
+            panel_offset: offset,
+            texts,
+            state,
+        }
+    }
+
+    struct Outcome {
+        panel_offset: f32,
+        /// 마지막 프레임에 그려진 글자들.
+        texts: Vec<String>,
+        state: AppState,
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn wheel_on_the_picture_zooms_the_map_and_keeps_the_panel_still() {
+        let before = input_on_the_picture(|_| {}, |_| Vec::new());
+        let after = input_on_the_picture(
+            |_| {},
+            |_| {
+                vec![vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -120.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                }]]
+            },
+        );
+        assert_eq!(after.panel_offset, 0.0, "패널이 같이 스크롤됐다");
+        assert!(
+            after.state.camera.zoom < before.state.camera.zoom,
+            "맵이 축소되지 않았다: {}",
+            after.state.camera.zoom
+        );
+    }
+
+    #[test]
+    fn dragging_the_picture_pans_the_map() {
+        let before = input_on_the_picture(|_| {}, |_| Vec::new());
+        let after = input_on_the_picture(
+            |_| {},
+            |start| {
+                let end = start + egui::vec2(60.0, 0.0);
+                vec![
+                    vec![button(start, true)],
+                    vec![egui::Event::PointerMoved(start + egui::vec2(30.0, 0.0))],
+                    vec![egui::Event::PointerMoved(end)],
+                    vec![button(end, false)],
+                ]
+            },
+        );
+        assert!(
+            after.state.camera.center.x < before.state.camera.center.x,
+            "카메라가 움직이지 않았다: {:?}",
+            after.state.camera.center
+        );
+    }
+
+    #[test]
+    fn clicking_a_mob_on_the_picture_hits_it() {
+        let after = input_on_the_picture(
+            |state| {
+                let frame = crate::life::LifeFrame {
+                    width: 40,
+                    height: 40,
+                    rgba: vec![255; 40 * 40 * 4],
+                    origin: (20, 20),
+                };
+                state.map_lifes = vec![crate::life::LifeView {
+                    hp: 100,
+                    position_x: state.camera.center.x,
+                    position_y: state.camera.center.y,
+                    animation: crate::life::LifeAnimation {
+                        frames: vec![frame],
+                        delays: vec![100],
+                    },
+                    ..Default::default()
+                }];
+            },
+            |at| vec![vec![button(at, true)], vec![button(at, false)]],
+        );
+        assert_eq!(after.state.map_lifes[0].hp, 75, "몹이 맞지 않았다");
+    }
+
+    #[test]
+    fn hovering_the_picture_shows_the_map_tooltip() {
+        let after = input_on_the_picture(
+            |state| {
+                let center = state.camera.center;
+                state.map_tooltips = vec![crate::state::MapTooltipView {
+                    x1: center.x as i32 - 20,
+                    y1: center.y as i32 - 20,
+                    x2: center.x as i32 + 20,
+                    y2: center.y as i32 + 20,
+                    title: Some("마을 안내".to_owned()),
+                    desc: None,
+                }];
+            },
+            |_| Vec::new(),
+        );
+        assert!(
+            after.texts.iter().any(|t| t == "마을 안내"),
+            "툴팁이 없다: {:?}",
+            after.texts
+        );
+    }
 }
