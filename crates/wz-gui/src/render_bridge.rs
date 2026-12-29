@@ -926,7 +926,7 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
 
     // 라이프 이름 (원본과 같이 NPC/몹 머리 위에 표시)
     if let Some(tex) = &state.viewport_texture {
-        let painter = ui.painter();
+        let painter = ui.painter_at(resp.rect);
         let rect = resp.rect;
         for life in &state.map_lifes {
             if life.hidden || life.hide_name {
@@ -992,7 +992,7 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
 
     // 발판 선분
     if let Some(m) = &state.current_map {
-        let painter = ui.painter();
+        let painter = ui.painter_at(resp.rect);
         let rect = resp.rect;
         for fh in &m.footholds {
             let s1 = state
@@ -1019,7 +1019,7 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
 
     // 스카이웨일/조명 클러스터 경로 (원본 편집 오버레이)
     if let Some(m) = &state.current_map {
-        let painter = ui.painter();
+        let painter = ui.painter_at(resp.rect);
         let rect = resp.rect;
         let to_screen = |x: f32, y: f32| {
             let s = state.camera.world_to_screen(glam::Vec2::new(x, y));
@@ -1086,6 +1086,7 @@ mod viewport_input_tests {
 
         let mut offset = 0.0;
         let mut texts = Vec::new();
+        let mut shapes = Vec::new();
         let mut picture = egui::Rect::NOTHING;
         let mut frame = |state: &mut AppState, events: Vec<egui::Event>| {
             let input = egui::RawInput {
@@ -1119,11 +1120,12 @@ mod viewport_input_tests {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
+            shapes.clone_from(&out.shapes);
             out.drop_without_applying_deltas();
-            (offset, picture, texts.clone())
+            (offset, picture, texts.clone(), shapes.clone())
         };
 
-        let (_, picture, _) = frame(&mut state, Vec::new());
+        let (_, picture, _, _) = frame(&mut state, Vec::new());
         let center = picture.center();
         for _ in 0..2 {
             frame(&mut state, vec![egui::Event::PointerMoved(center)]);
@@ -1132,13 +1134,15 @@ mod viewport_input_tests {
             frame(&mut state, batch);
         }
         // 휠 값은 여러 프레임에 나눠 온다. 다 올 때까지 돌린다.
-        let (mut offset, mut texts) = (0.0, Vec::new());
+        let (mut offset, mut texts, mut shapes) = (0.0, Vec::new(), Vec::new());
         for _ in 0..30 {
-            (offset, _, texts) = frame(&mut state, Vec::new());
+            (offset, _, texts, shapes) = frame(&mut state, Vec::new());
         }
         Outcome {
             panel_offset: offset,
             texts,
+            picture,
+            shapes,
             state,
         }
     }
@@ -1147,6 +1151,10 @@ mod viewport_input_tests {
         panel_offset: f32,
         /// 마지막 프레임에 그려진 글자들.
         texts: Vec<String>,
+        /// 맵 그림이 놓인 자리.
+        picture: egui::Rect,
+        /// 마지막 프레임의 모든 도형.
+        shapes: Vec<egui::epaint::ClippedShape>,
         state: AppState,
     }
 
@@ -1251,5 +1259,76 @@ mod viewport_input_tests {
             "툴팁이 없다: {:?}",
             after.texts
         );
+    }
+
+    #[test]
+    fn map_overlays_stay_inside_the_picture() {
+        let after = input_on_the_picture(
+            |state| {
+                let (x, y) = (state.camera.center.x as i32, state.camera.center.y as i32);
+                state.current_map = Some(wz_db::map::MapData {
+                    footholds: vec![wz_db::map::Foothold {
+                        x1: x - 10_000,
+                        y1: y,
+                        x2: x + 10_000,
+                        y2: y,
+                        ..Default::default()
+                    }],
+                    sky_whales: vec![wz_db::map::SkyWhale {
+                        name: "고래".to_owned(),
+                        start: (x - 10_000, y),
+                        end: (x + 10_000, y),
+                        ..Default::default()
+                    }],
+                    illuminant_clusters: vec![wz_db::map::IlluminantCluster {
+                        start: (x - 10_000, y),
+                        end: (x + 10_000, y),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+                state.map_lifes = vec![crate::life::LifeView {
+                    name: Some("주민".to_owned()),
+                    position_x: state.camera.center.x,
+                    position_y: state.camera.center.y,
+                    x,
+                    y,
+                    animation: crate::life::LifeAnimation {
+                        frames: vec![crate::life::LifeFrame {
+                            width: 40,
+                            height: 40,
+                            rgba: vec![255; 40 * 40 * 4],
+                            origin: (20, 20),
+                        }],
+                        delays: vec![100],
+                    },
+                    ..Default::default()
+                }];
+            },
+            |_| Vec::new(),
+        );
+        let allowed = after.picture.expand(0.5);
+        let mut kinds = std::collections::BTreeSet::new();
+        for clipped in &after.shapes {
+            let kind = match &clipped.shape {
+                egui::Shape::LineSegment { stroke, .. } if stroke.color == egui::Color32::GREEN => {
+                    "발판"
+                }
+                egui::Shape::LineSegment { stroke, .. } if stroke.color == egui::Color32::CYAN => {
+                    "스카이웨일"
+                }
+                egui::Shape::Circle(c) if c.fill == egui::Color32::YELLOW => "광원",
+                egui::Shape::Text(t) if t.galley.text() == "주민" => "이름",
+                _ => continue,
+            };
+            kinds.insert(kind);
+            assert!(
+                allowed.contains_rect(clipped.clip_rect),
+                "{kind} 덧그림이 그림 밖까지 그려진다: clip={:?} 그림={:?}",
+                clipped.clip_rect,
+                after.picture
+            );
+        }
+        assert_eq!(kinds.len(), 4, "덧그림이 빠졌다: {kinds:?}");
     }
 }
