@@ -1055,25 +1055,24 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         };
         let visible = painter.clip_rect();
         for whale in &m.sky_whales {
-            for dx in [0, -whale.width / 2, whale.width / 2] {
-                let a = to_screen(whale.start.0 as f32 + dx as f32, whale.start.1 as f32);
-                let b = to_screen(whale.end.0 as f32 + dx as f32, whale.end.1 as f32);
+            // 이름은 웨일 하나에 한 번 단다. 가운데 선이 보이면 그 보이는 구간의 끝에, 가운데 선이
+            // 화면 밖이면 옆 선 중 더 길게 보이는 선의 끝에 단다(#251·#252 리뷰).
+            let mut middle_end = None;
+            let mut side_end: Option<(f32, egui::Pos2)> = None;
+            for (i, dx) in path_offsets(whale.width).into_iter().enumerate() {
+                let a = to_screen(whale.start.0 as f32 + dx, whale.start.1 as f32);
+                let b = to_screen(whale.end.0 as f32 + dx, whale.end.1 as f32);
                 painter.line_segment([a, b], egui::Stroke::new(1.0, egui::Color32::CYAN));
-            }
-            // 이름은 웨일 하나에 한 번, 세 선 중 가장 길게 보이는 선(같으면 가운데 선)의 보이는
-            // 구간 끝에 단다. 가운데 선만 화면 밖이어도 옆 선이 보이면 이름이 남는다(#251 리뷰).
-            let mut label_at: Option<(f32, egui::Pos2)> = None;
-            for dx in [0, -whale.width / 2, whale.width / 2] {
-                let a = to_screen(whale.start.0 as f32 + dx as f32, whale.start.1 as f32);
-                let b = to_screen(whale.end.0 as f32 + dx as f32, whale.end.1 as f32);
-                if let Some((from, to)) = clip_segment(a, b, visible) {
-                    let len = from.distance(to);
-                    if label_at.is_none_or(|(best, _)| len > best) {
-                        label_at = Some((len, to));
-                    }
+                let Some((from, to)) = clip_segment(a, b, visible) else {
+                    continue;
+                };
+                if i == 0 {
+                    middle_end = Some(to);
+                } else if side_end.is_none_or(|(best, _)| from.distance(to) > best) {
+                    side_end = Some((from.distance(to), to));
                 }
             }
-            if let Some((_, end)) = label_at {
+            if let Some(end) = middle_end.or(side_end.map(|(_, end)| end)) {
                 paint_label_inside(
                     &painter,
                     visible,
@@ -1086,9 +1085,9 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
             }
         }
         for cluster in &m.illuminant_clusters {
-            for dx in [0, -cluster.size / 2, cluster.size / 2] {
-                let a = to_screen(cluster.start.0 as f32 + dx as f32, cluster.start.1 as f32);
-                let b = to_screen(cluster.end.0 as f32 + dx as f32, cluster.end.1 as f32);
+            for dx in path_offsets(cluster.size) {
+                let a = to_screen(cluster.start.0 as f32 + dx, cluster.start.1 as f32);
+                let b = to_screen(cluster.end.0 as f32 + dx, cluster.end.1 as f32);
                 painter.line_segment(
                     [a, b],
                     egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 220, 120)),
@@ -1105,6 +1104,13 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         "카메라: pos=({:.1},{:.1}) zoom={:.2}  (드래그=팬, 휠=줌)",
         state.camera.center.x, state.camera.center.y, state.camera.zoom
     ));
+}
+
+/// 경로 오버레이의 세 선(가운데, 왼쪽, 오른쪽)의 x 오프셋. 원본처럼 폭의 절반만큼 벌린다.
+/// 가운데 선이 첫째다. 폭은 WZ 값이므로 i32 부정 대신 f32 로 계산한다.
+fn path_offsets(width: i32) -> [f32; 3] {
+    let half = (width / 2) as f32;
+    [0.0, -half, half]
 }
 
 /// 렌더 결과가 아직 없을 때 뷰포트 가운데에 그리는 글자.
@@ -1537,29 +1543,41 @@ mod viewport_input_tests {
         );
     }
 
-    /// 렌더 결과가 없으면 툴팁도 띄우지 않는다(#251 리뷰).
+    /// 렌더 결과가 없으면 툴팁도 띄우지 않는다(#251 리뷰). 같은 자리에서 맵이 보이면 툴팁이
+    /// 뜬다(대조군).
     #[test]
     fn waiting_state_shows_no_map_tooltip() {
-        let after = input_on_the_picture(
-            |state| {
-                state.viewport_texture = None;
-                state.viewport_dirty = false;
-                let center = state.camera.center;
-                state.map_tooltips = vec![crate::state::MapTooltipView {
-                    x1: center.x as i32 - 20,
-                    y1: center.y as i32 - 20,
-                    x2: center.x as i32 + 20,
-                    y2: center.y as i32 + 20,
-                    title: Some("마을 안내".to_owned()),
-                    desc: None,
-                }];
-            },
-            |_| Vec::new(),
-        );
+        let hover = |waiting: bool| {
+            input_on_the_picture(
+                move |state| {
+                    if waiting {
+                        state.viewport_texture = None;
+                        state.viewport_dirty = false;
+                    }
+                    let center = state.camera.center;
+                    state.map_tooltips = vec![crate::state::MapTooltipView {
+                        x1: center.x as i32 - 20,
+                        y1: center.y as i32 - 20,
+                        x2: center.x as i32 + 20,
+                        y2: center.y as i32 + 20,
+                        title: Some("마을 안내".to_owned()),
+                        desc: None,
+                    }];
+                },
+                |_| Vec::new(),
+            )
+        };
+        let shown = hover(false);
         assert!(
-            !after.texts.iter().any(|t| t == "마을 안내"),
+            shown.texts.iter().any(|t| t == "마을 안내"),
+            "맵이 보이는데 툴팁이 없다: {:?}",
+            shown.texts
+        );
+        let waiting = hover(true);
+        assert!(
+            !waiting.texts.iter().any(|t| t == "마을 안내"),
             "보이지 않는 맵에 툴팁이 떴다: {:?}",
-            after.texts
+            waiting.texts
         );
     }
 
@@ -1668,6 +1686,50 @@ mod viewport_input_tests {
             after.picture.expand(0.5).contains_rect(names[0]),
             "옆고래 이름이 그림 밖이다: {:?}",
             names[0]
+        );
+        // 이름은 보이는 오른쪽 선(왼쪽 가장자리에서 20 안쪽) 옆에 선다.
+        let side_x = after.picture.left() + 20.0 * after.state.camera.zoom;
+        assert!(
+            (names[0].left() - side_x).abs() < 3.0,
+            "옆고래 이름이 보이는 옆 선 옆에 있지 않다: 글자={:?} 옆 선 x={side_x}",
+            names[0]
+        );
+    }
+
+    /// 가운데 선이 보이면 이름은 옆 선이 더 길게 보여도 가운데 선 끝에 선다(#252 리뷰).
+    #[test]
+    fn whale_name_stays_on_the_visible_middle_line() {
+        let after = input_on_the_picture(
+            |state| {
+                let center = state.camera.center;
+                // 왼쪽 멀리서 가운데까지 오는 가로 경로. 오른쪽 선(+30)은 가운데 선보다 30 더 보인다.
+                state.current_map = Some(wz_db::map::MapData {
+                    sky_whales: vec![wz_db::map::SkyWhale {
+                        name: "가운데고래".to_owned(),
+                        start: (center.x as i32 - 10_000, center.y as i32),
+                        end: (center.x as i32, center.y as i32),
+                        width: 60,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+            },
+            |_| Vec::new(),
+        );
+        let name = after
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "가운데고래" => {
+                    Some(c.shape.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .expect("가운데고래 이름이 없다");
+        let middle_end = after.picture.center().x;
+        assert!(
+            (name.left() - middle_end).abs() < 3.0,
+            "이름이 가운데 선 끝에 있지 않다: 글자={name:?} 가운데 선 끝 x={middle_end}"
         );
     }
 
