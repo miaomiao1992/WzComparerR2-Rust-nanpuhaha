@@ -602,7 +602,8 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         }
     }
 
-    if resp.clicked() {
+    // 렌더 결과가 없으면 맵이 보이지 않으므로 클릭으로 몹을 때리지 않는다(#251 리뷰).
+    if resp.clicked() && state.viewport_texture.is_some() {
         if let Some(pos) = resp.interact_pointer_pos() {
             let local = glam::Vec2::new(pos.x - resp.rect.min.x, pos.y - resp.rect.min.y);
             let world = state.camera.screen_to_world(local);
@@ -932,9 +933,11 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
     }
 
     // 라이프 이름 (원본과 같이 NPC/몹 머리 위에 표시)
-    if let Some(tex) = &state.viewport_texture {
+    if state.viewport_texture.is_some() {
         let painter = ui.painter_at(resp.rect);
         let rect = resp.rect;
+        // 패널 스크롤로 뷰포트 일부가 가려지면 실제로 보이는 곳은 `rect` 보다 작다.
+        let visible = painter.clip_rect();
         for life in &state.map_lifes {
             if life.hidden || life.hide_name {
                 continue;
@@ -956,11 +959,11 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                 let body = egui::Rect::from_two_pos(to_screen(min), to_screen(min + size));
                 // 몸이 조금이라도 보이면 이름 전체를 뷰포트 안에 둔다. 맨 위에 선 몹의 이름이
                 // 잘리지 않게 아래로 민다(#251 리뷰). 몸이 안 보이면 이름도 그리지 않는다.
-                if body.intersects(rect) {
+                if body.intersects(visible) {
                     paint_label_inside(
                         &painter,
-                        rect,
-                        to_screen(glam::Vec2::new(life.position_x, min.y)),
+                        visible,
+                        to_screen(glam::Vec2::new(min.x + size.x * 0.5, min.y)),
                         egui::Align2::CENTER_BOTTOM,
                         name,
                         11.0,
@@ -969,11 +972,10 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             }
         }
-        let _ = tex;
     }
 
-    // 맵 오브젝트 툴팁 (ToolTip/<n> + String/ToolTipHelp.img)
-    if resp.hovered() {
+    // 맵 오브젝트 툴팁 (ToolTip/<n> + String/ToolTipHelp.img). 맵이 보일 때만(#251 리뷰).
+    if resp.hovered() && state.viewport_texture.is_some() {
         if let Some(pointer) = resp.hover_pos() {
             let local = glam::Vec2::new(pointer.x - resp.rect.min.x, pointer.y - resp.rect.min.y);
             let world = state.camera.screen_to_world(local);
@@ -1046,24 +1048,27 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
             let s = state.camera.world_to_screen(glam::Vec2::new(x, y));
             egui::pos2(rect.min.x + s.x, rect.min.y + s.y)
         };
+        let visible = painter.clip_rect();
         for whale in &m.sky_whales {
             for dx in [0, -whale.width / 2, whale.width / 2] {
                 let a = to_screen((whale.start.0 + dx) as f32, whale.start.1 as f32);
                 let b = to_screen((whale.end.0 + dx) as f32, whale.end.1 as f32);
                 painter.line_segment([a, b], egui::Stroke::new(1.0, egui::Color32::CYAN));
-                // 이름은 경로 끝에 단다. 끝이 뷰포트 밖이면 보이는 구간의 끝에 달아, 경로가
-                // 보이는데 이름만 잘려 사라지지 않게 한다(#251 리뷰).
-                if let Some((_, end)) = clip_segment(a, b, rect) {
-                    paint_label_inside(
-                        &painter,
-                        rect,
-                        end,
-                        egui::Align2::LEFT_BOTTOM,
-                        &whale.name,
-                        9.0,
-                        egui::Color32::CYAN,
-                    );
-                }
+            }
+            // 이름은 가운데 선의 끝에 한 번만 단다. 끝이 보이지 않으면 보이는 구간의 끝에 달아,
+            // 경로가 보이는데 이름만 잘려 사라지지 않게 한다(#251 리뷰).
+            let a = to_screen(whale.start.0 as f32, whale.start.1 as f32);
+            let b = to_screen(whale.end.0 as f32, whale.end.1 as f32);
+            if let Some((_, end)) = clip_segment(a, b, visible) {
+                paint_label_inside(
+                    &painter,
+                    visible,
+                    end,
+                    egui::Align2::LEFT_BOTTOM,
+                    &whale.name,
+                    9.0,
+                    egui::Color32::CYAN,
+                );
             }
         }
         for cluster in &m.illuminant_clusters {
@@ -1485,6 +1490,39 @@ mod viewport_input_tests {
         );
     }
 
+    /// 렌더 결과가 없으면 맵이 보이지 않으므로, 그 자리를 눌러도 몹이 맞지 않는다(#251 리뷰).
+    #[test]
+    fn waiting_state_ignores_clicks_on_the_hidden_map() {
+        let after = input_on_the_picture(
+            |state| {
+                state.viewport_texture = None;
+                state.viewport_dirty = false;
+                state.map_lifes = vec![crate::life::LifeView {
+                    hp: 100,
+                    position_x: state.camera.center.x,
+                    position_y: state.camera.center.y,
+                    animation: crate::life::LifeAnimation {
+                        frames: vec![crate::life::LifeFrame {
+                            width: 40,
+                            height: 40,
+                            rgba: vec![255; 40 * 40 * 4],
+                            origin: (20, 20),
+                        }],
+                        delays: vec![100],
+                    },
+                    ..Default::default()
+                }];
+            },
+            |at| vec![vec![button(at, true)], vec![button(at, false)]],
+        );
+        assert_eq!(after.state.map_lifes[0].hp, 100, "보이지 않는 몹이 맞았다");
+        assert_eq!(
+            after.state.map_lifes[0].state,
+            crate::life::LifeState::Alive,
+            "보이지 않는 몹이 맞았다"
+        );
+    }
+
     /// 머리가 뷰포트 위로 나간 몹의 이름과, 끝이 뷰포트 밖인 스카이웨일의 이름도 뷰포트 안에 다 보인다.
     #[test]
     fn names_at_the_edge_stay_inside_the_picture() {
@@ -1520,6 +1558,8 @@ mod viewport_input_tests {
                         name: "먼고래".to_owned(),
                         start: (x, y),
                         end: (x + (half_w * 4.0) as i32, y),
+                        // 실제 데이터의 폭. 선은 셋이지만 이름은 하나여야 한다.
+                        width: 60,
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -1539,13 +1579,30 @@ mod viewport_input_tests {
                     _ => None,
                 })
                 .collect();
-            assert!(!rects.is_empty(), "{name} 이름이 그려지지 않았다");
-            for rect in rects {
-                assert!(
-                    inside.contains_rect(rect),
-                    "{name} 이름이 뷰포트 밖으로 나가 잘린다: 글자={rect:?} 그림={:?}",
+            assert_eq!(
+                rects.len(),
+                1,
+                "{name} 이름이 한 번만 그려져야 한다: {rects:?}"
+            );
+            let rect = rects[0];
+            assert!(
+                inside.contains_rect(rect),
+                "{name} 이름이 뷰포트 밖으로 나가 잘린다: 글자={rect:?} 그림={:?}",
+                after.picture
+            );
+            // 그냥 안에만 있으면 안 되고, 잘린 자리(맨 위, 오른쪽 끝)에 붙어 있어야 한다. 도형의
+            // 경계는 글자 획이라 줄 높이의 여백만큼 안쪽에 있다.
+            match name {
+                "꼭대기" => assert!(
+                    rect.top() - after.picture.top() <= 4.0,
+                    "꼭대기 이름이 위 가장자리에 붙지 않았다: 글자={rect:?} 그림={:?}",
                     after.picture
-                );
+                ),
+                _ => assert!(
+                    after.picture.right() - rect.right() <= 4.0,
+                    "먼고래 이름이 보이는 경로 끝에 있지 않다: 글자={rect:?} 그림={:?}",
+                    after.picture
+                ),
             }
         }
     }
@@ -1559,29 +1616,32 @@ mod viewport_input_tests {
                 let center = state.camera.center;
                 let zoom = state.camera.zoom;
                 let half_w = state.viewport_size.0 as f32 / 2.0 / zoom;
-                let life = |name: &str, spawn_x: f32, body_x: f32| crate::life::LifeView {
-                    name: Some(name.to_owned()),
-                    x: spawn_x as i32,
-                    y: center.y as i32,
-                    position_x: body_x,
-                    position_y: center.y,
-                    animation: crate::life::LifeAnimation {
-                        frames: vec![crate::life::LifeFrame {
-                            width: 40,
-                            height: 40,
-                            rgba: vec![255; 40 * 40 * 4],
-                            origin: (20, 40),
-                        }],
-                        delays: vec![100],
-                    },
-                    ..Default::default()
-                };
+                let life =
+                    |name: &str, spawn_x: f32, body_x: f32, origin_x: i32| crate::life::LifeView {
+                        name: Some(name.to_owned()),
+                        x: spawn_x as i32,
+                        y: center.y as i32,
+                        position_x: body_x,
+                        position_y: center.y,
+                        animation: crate::life::LifeAnimation {
+                            frames: vec![crate::life::LifeFrame {
+                                width: 40,
+                                height: 40,
+                                rgba: vec![255; 40 * 40 * 4],
+                                origin: (origin_x, 40),
+                            }],
+                            delays: vec![100],
+                        },
+                        ..Default::default()
+                    };
                 // 왼쪽 가장자리 밖 5px 에 선 몹: 몸(폭 40)의 15px 는 보인다.
                 let edge = center.x - half_w - 5.0 / zoom;
                 state.map_lifes = vec![
-                    life("걸친", edge, edge),
-                    life("걸어온", center.x + half_w * 5.0, center.x),
-                    life("나간", center.x, center.x - half_w - 100.0),
+                    life("걸친", edge, edge, 20),
+                    life("걸어온", center.x + half_w * 5.0, center.x, 20),
+                    life("나간", center.x, center.x - half_w - 100.0, 20),
+                    // origin 이 왼쪽 끝인 프레임: 몸은 배치 점 오른쪽으로 40 만큼 그려진다.
+                    life("왼쪽기준", center.x, center.x, 0),
                 ];
             },
             |_| Vec::new(),
@@ -1603,6 +1663,12 @@ mod viewport_input_tests {
             "이름이 몸 위에 있지 않다: {walked:?}"
         );
         assert!(drawn("나간").is_none(), "몸이 안 보이는데 이름이 있다");
+        let left = drawn("왼쪽기준").expect("왼쪽기준 몹의 이름이 없다");
+        let body_center = after.picture.center().x + 20.0 * after.state.camera.zoom;
+        assert!(
+            (left.center().x - body_center).abs() < 2.0,
+            "이름이 몸 가운데가 아니다: 글자={left:?} 몸 가운데 x={body_center}"
+        );
     }
 
     #[test]
