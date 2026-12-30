@@ -943,21 +943,24 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                 continue;
             };
             if let Some(frame) = life.draw_frame(state.map_life_time) {
-                let top = glam::Vec2::new(life.x as f32, (life.y - frame.height as i32) as f32);
-                let feet = glam::Vec2::new(life.x as f32, life.y as f32);
-                let top = state.camera.world_to_screen(top);
-                let feet = state.camera.world_to_screen(feet);
-                let pos = egui::pos2(rect.min.x + top.x, rect.min.y + top.y);
-                // 몸이 보이는 라이프는 이름 전체를 뷰포트 안에 둔다. 맨 위에 선 몹의 이름이
+                // `draw_lifes` 가 그리는 몸의 자리(월드). 배치 점(`x`, `y`)이 아니라 지금 위치를 쓴다.
+                let min = glam::Vec2::new(
+                    life.position_x - frame.origin.0 as f32,
+                    life.position_y - frame.origin.1 as f32,
+                );
+                let size = glam::Vec2::new(frame.width as f32, frame.height as f32);
+                let to_screen = |world: glam::Vec2| {
+                    let s = state.camera.world_to_screen(world);
+                    egui::pos2(rect.min.x + s.x, rect.min.y + s.y)
+                };
+                let body = egui::Rect::from_two_pos(to_screen(min), to_screen(min + size));
+                // 몸이 조금이라도 보이면 이름 전체를 뷰포트 안에 둔다. 맨 위에 선 몹의 이름이
                 // 잘리지 않게 아래로 민다(#251 리뷰). 몸이 안 보이면 이름도 그리지 않는다.
-                let body_visible = (0.0..=rect.width()).contains(&top.x)
-                    && feet.y >= 0.0
-                    && top.y <= rect.height();
-                if body_visible {
+                if body.intersects(rect) {
                     paint_label_inside(
                         &painter,
                         rect,
-                        pos,
+                        to_screen(glam::Vec2::new(life.position_x, min.y)),
                         egui::Align2::CENTER_BOTTOM,
                         name,
                         11.0,
@@ -1545,6 +1548,61 @@ mod viewport_input_tests {
                 );
             }
         }
+    }
+
+    /// 이름은 지금 그려지는 몸을 따른다. 배치 점이 뷰포트 밖이어도 몸이 걸쳐 있으면 이름을 그리고,
+    /// 몸이 다 나갔으면 그리지 않는다(#251 리뷰).
+    #[test]
+    fn names_follow_the_drawn_body() {
+        let after = input_on_the_picture(
+            |state| {
+                let center = state.camera.center;
+                let zoom = state.camera.zoom;
+                let half_w = state.viewport_size.0 as f32 / 2.0 / zoom;
+                let life = |name: &str, spawn_x: f32, body_x: f32| crate::life::LifeView {
+                    name: Some(name.to_owned()),
+                    x: spawn_x as i32,
+                    y: center.y as i32,
+                    position_x: body_x,
+                    position_y: center.y,
+                    animation: crate::life::LifeAnimation {
+                        frames: vec![crate::life::LifeFrame {
+                            width: 40,
+                            height: 40,
+                            rgba: vec![255; 40 * 40 * 4],
+                            origin: (20, 40),
+                        }],
+                        delays: vec![100],
+                    },
+                    ..Default::default()
+                };
+                // 왼쪽 가장자리 밖 5px 에 선 몹: 몸(폭 40)의 15px 는 보인다.
+                let edge = center.x - half_w - 5.0 / zoom;
+                state.map_lifes = vec![
+                    life("걸친", edge, edge),
+                    life("걸어온", center.x + half_w * 5.0, center.x),
+                    life("나간", center.x, center.x - half_w - 100.0),
+                ];
+            },
+            |_| Vec::new(),
+        );
+        let drawn = |name: &str| {
+            after.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    Some(c.shape.visual_bounding_rect())
+                }
+                _ => None,
+            })
+        };
+        let inside = after.picture.expand(0.5);
+        let edge = drawn("걸친").expect("몸이 걸친 몹의 이름이 없다");
+        assert!(inside.contains_rect(edge), "이름이 잘린다: {edge:?}");
+        let walked = drawn("걸어온").expect("걸어 들어온 몹의 이름이 없다");
+        assert!(
+            (walked.center().x - after.picture.center().x).abs() < 2.0,
+            "이름이 몸 위에 있지 않다: {walked:?}"
+        );
+        assert!(drawn("나간").is_none(), "몸이 안 보이는데 이름이 있다");
     }
 
     #[test]
