@@ -535,8 +535,10 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         state.viewport_dirty = true;
         ui.ctx().request_repaint();
     }
-    // 원본 키보드 카메라 이동 (방향키/WASD, Ctrl 부스트, 관성 감쇠).
+    // 원본 키보드 카메라 이동 (방향키/WASD, Ctrl 부스트, 관성 감쇠). 검색·Lua·설정 같은 입력칸에
+    // 글자를 치는 동안에는 카메라를 움직이지 않는다(#251 리뷰). 남은 관성은 그대로 줄어든다.
     {
+        let typing = ui.ctx().text_edit_focused();
         let (left, right, up, down, boost) = ui.input(|i| {
             (
                 i.key_down(egui::Key::ArrowLeft) || i.key_down(egui::Key::A),
@@ -558,6 +560,9 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         }
         if down {
             dir.y += 1.0;
+        }
+        if typing {
+            dir = glam::Vec2::ZERO;
         }
         crate::camera_input::step(
             &mut state.camera_key_velocity,
@@ -1051,15 +1056,24 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         let visible = painter.clip_rect();
         for whale in &m.sky_whales {
             for dx in [0, -whale.width / 2, whale.width / 2] {
-                let a = to_screen((whale.start.0 + dx) as f32, whale.start.1 as f32);
-                let b = to_screen((whale.end.0 + dx) as f32, whale.end.1 as f32);
+                let a = to_screen(whale.start.0 as f32 + dx as f32, whale.start.1 as f32);
+                let b = to_screen(whale.end.0 as f32 + dx as f32, whale.end.1 as f32);
                 painter.line_segment([a, b], egui::Stroke::new(1.0, egui::Color32::CYAN));
             }
-            // 이름은 가운데 선의 끝에 한 번만 단다. 끝이 보이지 않으면 보이는 구간의 끝에 달아,
-            // 경로가 보이는데 이름만 잘려 사라지지 않게 한다(#251 리뷰).
-            let a = to_screen(whale.start.0 as f32, whale.start.1 as f32);
-            let b = to_screen(whale.end.0 as f32, whale.end.1 as f32);
-            if let Some((_, end)) = clip_segment(a, b, visible) {
+            // 이름은 웨일 하나에 한 번, 세 선 중 가장 길게 보이는 선(같으면 가운데 선)의 보이는
+            // 구간 끝에 단다. 가운데 선만 화면 밖이어도 옆 선이 보이면 이름이 남는다(#251 리뷰).
+            let mut label_at: Option<(f32, egui::Pos2)> = None;
+            for dx in [0, -whale.width / 2, whale.width / 2] {
+                let a = to_screen(whale.start.0 as f32 + dx as f32, whale.start.1 as f32);
+                let b = to_screen(whale.end.0 as f32 + dx as f32, whale.end.1 as f32);
+                if let Some((from, to)) = clip_segment(a, b, visible) {
+                    let len = from.distance(to);
+                    if label_at.is_none_or(|(best, _)| len > best) {
+                        label_at = Some((len, to));
+                    }
+                }
+            }
+            if let Some((_, end)) = label_at {
                 paint_label_inside(
                     &painter,
                     visible,
@@ -1073,8 +1087,8 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         }
         for cluster in &m.illuminant_clusters {
             for dx in [0, -cluster.size / 2, cluster.size / 2] {
-                let a = to_screen((cluster.start.0 + dx) as f32, cluster.start.1 as f32);
-                let b = to_screen((cluster.end.0 + dx) as f32, cluster.end.1 as f32);
+                let a = to_screen(cluster.start.0 as f32 + dx as f32, cluster.start.1 as f32);
+                let b = to_screen(cluster.end.0 as f32 + dx as f32, cluster.end.1 as f32);
                 painter.line_segment(
                     [a, b],
                     egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 220, 120)),
@@ -1520,6 +1534,193 @@ mod viewport_input_tests {
             after.state.map_lifes[0].state,
             crate::life::LifeState::Alive,
             "보이지 않는 몹이 맞았다"
+        );
+    }
+
+    /// 렌더 결과가 없으면 툴팁도 띄우지 않는다(#251 리뷰).
+    #[test]
+    fn waiting_state_shows_no_map_tooltip() {
+        let after = input_on_the_picture(
+            |state| {
+                state.viewport_texture = None;
+                state.viewport_dirty = false;
+                let center = state.camera.center;
+                state.map_tooltips = vec![crate::state::MapTooltipView {
+                    x1: center.x as i32 - 20,
+                    y1: center.y as i32 - 20,
+                    x2: center.x as i32 + 20,
+                    y2: center.y as i32 + 20,
+                    title: Some("마을 안내".to_owned()),
+                    desc: None,
+                }];
+            },
+            |_| Vec::new(),
+        );
+        assert!(
+            !after.texts.iter().any(|t| t == "마을 안내"),
+            "보이지 않는 맵에 툴팁이 떴다: {:?}",
+            after.texts
+        );
+    }
+
+    /// 그림 밖 패널 위에서 휠을 굴리면 패널이 스크롤된다. 그래서 뷰포트 위쪽이 가려지면, 머리가 그
+    /// 위로 나간 몹의 이름은 가려진 곳이 아니라 보이는 곳의 맨 위에 선다(#251 리뷰).
+    #[test]
+    fn names_stay_in_the_visible_part_when_the_panel_is_scrolled() {
+        let after = input_on_the_picture(
+            |state| {
+                let center = state.camera.center;
+                // 키 400 의 몸: 발은 가운데보다 100 아래, 머리는 그림 위로 나간다.
+                let feet_y = center.y + 100.0 / state.camera.zoom;
+                state.map_lifes = vec![crate::life::LifeView {
+                    name: Some("키다리".to_owned()),
+                    x: center.x as i32,
+                    y: feet_y as i32,
+                    position_x: center.x,
+                    position_y: feet_y,
+                    animation: crate::life::LifeAnimation {
+                        frames: vec![crate::life::LifeFrame {
+                            width: 40,
+                            height: 400,
+                            rgba: vec![255; 40 * 400 * 4],
+                            origin: (20, 400),
+                        }],
+                        delays: vec![100],
+                    },
+                    ..Default::default()
+                }];
+            },
+            |at| {
+                // 그림 아래 패널 빈칸으로 포인터를 옮겨 휠을 굴린다.
+                let below = at + egui::vec2(0.0, 300.0);
+                vec![
+                    vec![egui::Event::PointerMoved(below)],
+                    vec![egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -200.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    }],
+                ]
+            },
+        );
+        assert!(
+            after.panel_offset > 0.0,
+            "그림 밖 휠로 패널이 스크롤되지 않았다"
+        );
+        let (rect, clip) = after
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "키다리" => {
+                    Some((c.shape.visual_bounding_rect(), c.clip_rect))
+                }
+                _ => None,
+            })
+            .expect("키다리 이름이 없다");
+        assert!(
+            clip.top() > after.picture.top() + 1.0,
+            "뷰포트 위쪽이 가려지지 않았다: 클립={clip:?} 그림={:?}",
+            after.picture
+        );
+        assert!(
+            clip.expand(0.5).contains_rect(rect),
+            "이름이 가려진 곳에 있다: 글자={rect:?} 보이는 곳={clip:?}"
+        );
+    }
+
+    /// 가운데 선만 화면 밖이고 옆 선이 보이는 세로 경로에도 이름이 하나 있다(#251 리뷰).
+    #[test]
+    fn whale_name_follows_a_visible_side_line() {
+        let after = input_on_the_picture(
+            |state| {
+                let center = state.camera.center;
+                let half_w = state.viewport_size.0 as f32 / 2.0 / state.camera.zoom;
+                let half_h = state.viewport_size.1 as f32 / 2.0 / state.camera.zoom;
+                // 가운데 선은 왼쪽 가장자리 10 밖, 오른쪽 선(+30)은 20 안쪽.
+                let x = (center.x - half_w - 10.0) as i32;
+                state.current_map = Some(wz_db::map::MapData {
+                    sky_whales: vec![wz_db::map::SkyWhale {
+                        name: "옆고래".to_owned(),
+                        start: (x, (center.y - half_h / 2.0) as i32),
+                        end: (x, (center.y + half_h / 2.0) as i32),
+                        width: 60,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+            },
+            |_| Vec::new(),
+        );
+        let names: Vec<egui::Rect> = after
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "옆고래" => {
+                    Some(c.shape.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names.len(), 1, "옆고래 이름이 하나여야 한다: {names:?}");
+        assert!(
+            after.picture.expand(0.5).contains_rect(names[0]),
+            "옆고래 이름이 그림 밖이다: {:?}",
+            names[0]
+        );
+    }
+
+    /// 입력칸에 글자를 치는 동안 WASD·방향키는 맵 카메라를 움직이지 않는다. 입력칸에 포커스가
+    /// 없으면 같은 키로 카메라가 움직인다(대조군).
+    #[test]
+    fn typing_in_a_text_field_does_not_pan_the_map() {
+        fn camera_moved(text_focused: bool) -> f32 {
+            let ctx = egui::Context::default();
+            let mut state = AppState::default();
+            let start = state.camera.center;
+            let mut text = String::new();
+            for frame in 0..12 {
+                let events = if frame == 2 {
+                    vec![egui::Event::Key {
+                        key: egui::Key::D,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 1400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(input, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let edit = ui.add(egui::TextEdit::singleline(&mut text));
+                        if text_focused && frame == 0 {
+                            edit.request_focus();
+                        }
+                        render_viewport(ui, &mut state);
+                    });
+                });
+                out.drop_without_applying_deltas();
+            }
+            (state.camera.center - start).length()
+        }
+        assert!(
+            camera_moved(false) > 0.0,
+            "입력칸 밖에서 D 키로 카메라가 움직이지 않았다"
+        );
+        assert_eq!(
+            camera_moved(true),
+            0.0,
+            "입력칸에 글자를 치는데 카메라가 움직였다"
         );
     }
 
