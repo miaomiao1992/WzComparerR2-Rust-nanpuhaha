@@ -602,7 +602,8 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         }
     }
 
-    if resp.clicked() {
+    // 렌더 결과가 없으면 맵이 보이지 않으므로 클릭으로 몹을 때리지 않는다(#251 리뷰).
+    if resp.clicked() && state.viewport_texture.is_some() {
         if let Some(pos) = resp.interact_pointer_pos() {
             let local = glam::Vec2::new(pos.x - resp.rect.min.x, pos.y - resp.rect.min.y);
             let world = state.camera.screen_to_world(local);
@@ -917,15 +918,26 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
     }
 
     if let Some(tex) = &state.viewport_texture {
-        ui.add(egui::Image::new(tex).max_width(state.viewport_size.0 as f32));
+        // 휠·끌기·클릭·덧그림이 모두 `resp.rect` 기준이므로 그림도 그 자리에 그린다(#195).
+        // `ui.add` 는 입력 영역 아래에 자리를 새로 잡는다.
+        egui::Image::new(tex).paint_at(ui, resp.rect);
     } else {
-        ui.label("(뷰포트 렌더링 대기)");
+        // 위젯(라벨)을 두면 그 라벨이 `resp` 위에서 휠·끌기·클릭을 가져가므로 글자만 그린다(#251 리뷰).
+        ui.painter_at(resp.rect).text(
+            resp.rect.center(),
+            egui::Align2::CENTER_CENTER,
+            VIEWPORT_WAITING,
+            egui::FontId::proportional(12.0),
+            ui.style().visuals.text_color(),
+        );
     }
 
     // 라이프 이름 (원본과 같이 NPC/몹 머리 위에 표시)
-    if let Some(tex) = &state.viewport_texture {
-        let painter = ui.painter();
+    if state.viewport_texture.is_some() {
+        let painter = ui.painter_at(resp.rect);
         let rect = resp.rect;
+        // 패널 스크롤로 뷰포트 일부가 가려지면 실제로 보이는 곳은 `rect` 보다 작다.
+        let visible = painter.clip_rect();
         for life in &state.map_lifes {
             if life.hidden || life.hide_name {
                 continue;
@@ -934,23 +946,36 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
                 continue;
             };
             if let Some(frame) = life.draw_frame(state.map_life_time) {
-                let top = glam::Vec2::new(life.x as f32, (life.y - frame.height as i32) as f32);
-                let screen = state.camera.world_to_screen(top);
-                let pos = egui::pos2(rect.min.x + screen.x, rect.min.y + screen.y);
-                painter.text(
-                    pos,
-                    egui::Align2::CENTER_BOTTOM,
-                    name,
-                    egui::FontId::proportional(11.0),
-                    egui::Color32::from_rgb(255, 235, 120),
+                // `draw_lifes` 가 그리는 몸의 자리(월드). 배치 점(`x`, `y`)이 아니라 지금 위치를 쓴다.
+                let min = glam::Vec2::new(
+                    life.position_x - frame.origin.0 as f32,
+                    life.position_y - frame.origin.1 as f32,
                 );
+                let size = glam::Vec2::new(frame.width as f32, frame.height as f32);
+                let to_screen = |world: glam::Vec2| {
+                    let s = state.camera.world_to_screen(world);
+                    egui::pos2(rect.min.x + s.x, rect.min.y + s.y)
+                };
+                let body = egui::Rect::from_two_pos(to_screen(min), to_screen(min + size));
+                // 몸이 조금이라도 보이면 이름 전체를 뷰포트 안에 둔다. 맨 위에 선 몹의 이름이
+                // 잘리지 않게 아래로 민다(#251 리뷰). 몸이 안 보이면 이름도 그리지 않는다.
+                if body.intersects(visible) {
+                    paint_label_inside(
+                        &painter,
+                        visible,
+                        to_screen(glam::Vec2::new(min.x + size.x * 0.5, min.y)),
+                        egui::Align2::CENTER_BOTTOM,
+                        name,
+                        11.0,
+                        egui::Color32::from_rgb(255, 235, 120),
+                    );
+                }
             }
         }
-        let _ = tex;
     }
 
-    // 맵 오브젝트 툴팁 (ToolTip/<n> + String/ToolTipHelp.img)
-    if resp.hovered() {
+    // 맵 오브젝트 툴팁 (ToolTip/<n> + String/ToolTipHelp.img). 맵이 보일 때만(#251 리뷰).
+    if resp.hovered() && state.viewport_texture.is_some() {
         if let Some(pointer) = resp.hover_pos() {
             let local = glam::Vec2::new(pointer.x - resp.rect.min.x, pointer.y - resp.rect.min.y);
             let world = state.camera.screen_to_world(local);
@@ -990,7 +1015,7 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
 
     // 발판 선분
     if let Some(m) = &state.current_map {
-        let painter = ui.painter();
+        let painter = ui.painter_at(resp.rect);
         let rect = resp.rect;
         for fh in &m.footholds {
             let s1 = state
@@ -1017,22 +1042,31 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
 
     // 스카이웨일/조명 클러스터 경로 (원본 편집 오버레이)
     if let Some(m) = &state.current_map {
-        let painter = ui.painter();
+        let painter = ui.painter_at(resp.rect);
         let rect = resp.rect;
         let to_screen = |x: f32, y: f32| {
             let s = state.camera.world_to_screen(glam::Vec2::new(x, y));
             egui::pos2(rect.min.x + s.x, rect.min.y + s.y)
         };
+        let visible = painter.clip_rect();
         for whale in &m.sky_whales {
             for dx in [0, -whale.width / 2, whale.width / 2] {
                 let a = to_screen((whale.start.0 + dx) as f32, whale.start.1 as f32);
                 let b = to_screen((whale.end.0 + dx) as f32, whale.end.1 as f32);
                 painter.line_segment([a, b], egui::Stroke::new(1.0, egui::Color32::CYAN));
-                painter.text(
-                    b,
+            }
+            // 이름은 가운데 선의 끝에 한 번만 단다. 끝이 보이지 않으면 보이는 구간의 끝에 달아,
+            // 경로가 보이는데 이름만 잘려 사라지지 않게 한다(#251 리뷰).
+            let a = to_screen(whale.start.0 as f32, whale.start.1 as f32);
+            let b = to_screen(whale.end.0 as f32, whale.end.1 as f32);
+            if let Some((_, end)) = clip_segment(a, b, visible) {
+                paint_label_inside(
+                    &painter,
+                    visible,
+                    end,
                     egui::Align2::LEFT_BOTTOM,
                     &whale.name,
-                    egui::FontId::proportional(9.0),
+                    9.0,
                     egui::Color32::CYAN,
                 );
             }
@@ -1057,4 +1091,594 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         "카메라: pos=({:.1},{:.1}) zoom={:.2}  (드래그=팬, 휠=줌)",
         state.camera.center.x, state.camera.center.y, state.camera.zoom
     ));
+}
+
+/// 렌더 결과가 아직 없을 때 뷰포트 가운데에 그리는 글자.
+const VIEWPORT_WAITING: &str = "(뷰포트 렌더링 대기)";
+
+/// `text` 를 `anchor` 에 `align` 으로 놓되, 글자 전체가 `rect` 안에 들어오게 민다. 글자가
+/// `rect` 보다 크면 왼쪽 위를 맞춘다.
+fn paint_label_inside(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    anchor: egui::Pos2,
+    align: egui::Align2,
+    text: &str,
+    size: f32,
+    color: egui::Color32,
+) {
+    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), color);
+    let placed = align.anchor_size(anchor, galley.size());
+    let min = egui::pos2(
+        placed
+            .min
+            .x
+            .clamp(rect.min.x, (rect.max.x - placed.width()).max(rect.min.x)),
+        placed
+            .min
+            .y
+            .clamp(rect.min.y, (rect.max.y - placed.height()).max(rect.min.y)),
+    );
+    painter.galley(min, galley, color);
+}
+
+/// 선분 `a`–`b` 중 `rect` 안에 드는 구간(Liang–Barsky). 겹치지 않으면 `None`.
+fn clip_segment(
+    a: egui::Pos2,
+    b: egui::Pos2,
+    rect: egui::Rect,
+) -> Option<(egui::Pos2, egui::Pos2)> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    for (p, q) in [
+        (-d.x, a.x - rect.min.x),
+        (d.x, rect.max.x - a.x),
+        (-d.y, a.y - rect.min.y),
+        (d.y, rect.max.y - a.y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let t = q / p;
+        if p < 0.0 {
+            t0 = t0.max(t);
+        } else {
+            t1 = t1.min(t);
+        }
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some((a + d * t0, a + d * t1))
+}
+
+#[cfg(test)]
+mod viewport_input_tests {
+    use super::*;
+
+    /// 패널 스크롤 안에 뷰포트를 두고, 화면에 보이는 맵 그림 한가운데에 포인터를 올린 채
+    /// `events` 를 보낸다.
+    fn input_on_the_picture(
+        setup: impl Fn(&mut AppState),
+        events: impl Fn(egui::Pos2) -> Vec<Vec<egui::Event>>,
+    ) -> Outcome {
+        let ctx = egui::Context::default();
+        let mut state = AppState::default();
+        let size = state.viewport_size;
+        let texture = ctx.load_texture(
+            "viewport",
+            egui::ColorImage::filled([size.0 as usize, size.1 as usize], egui::Color32::GRAY),
+            egui::TextureOptions::LINEAR,
+        );
+        let id = texture.id();
+        state.viewport_texture = Some(texture);
+        state.viewport_dirty = false;
+        setup(&mut state);
+
+        let mut offset = 0.0;
+        let mut texts = Vec::new();
+        let mut shapes = Vec::new();
+        let mut picture = egui::Rect::NOTHING;
+        let mut frame = |state: &mut AppState, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 1400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let scroll = egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.allocate_space(egui::vec2(300.0, 100.0));
+                            render_viewport(ui, state);
+                            ui.allocate_space(egui::vec2(300.0, 3000.0));
+                        });
+                    offset = scroll.state.unclamped_offset().y;
+                });
+            });
+            // 맵 그림이 놓인 자리. 렌더 결과가 없으면 뷰포트 가운데에 대기 글자가 있으므로, 그 글자를
+            // 가운데로 하는 뷰포트 크기의 사각형으로 본다.
+            let size = state.viewport_size;
+            picture = out
+                .shapes
+                .iter()
+                .find(|s| s.shape.texture_id() == id)
+                .map(|s| s.shape.visual_bounding_rect())
+                .or_else(|| {
+                    out.shapes
+                        .iter()
+                        .find(|s| {
+                            matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == VIEWPORT_WAITING)
+                        })
+                        .map(|s| {
+                            egui::Rect::from_center_size(
+                                s.shape.visual_bounding_rect().center(),
+                                egui::vec2(size.0 as f32, size.1 as f32),
+                            )
+                        })
+                })
+                .unwrap_or(egui::Rect::NOTHING);
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            shapes.clone_from(&out.shapes);
+            out.drop_without_applying_deltas();
+            (offset, picture, texts.clone(), shapes.clone())
+        };
+
+        let (_, picture, _, _) = frame(&mut state, Vec::new());
+        // 그림을 못 찾으면 가운데가 NaN 이 되어 "맵이 축소되지 않았다" 같은 엉뚱한 실패로 보인다.
+        assert!(
+            picture.is_positive(),
+            "뷰포트 그림을 찾지 못했다: {picture:?}"
+        );
+        let center = picture.center();
+        for _ in 0..2 {
+            frame(&mut state, vec![egui::Event::PointerMoved(center)]);
+        }
+        for batch in events(center) {
+            frame(&mut state, batch);
+        }
+        // 휠 값은 여러 프레임에 나눠 온다. 다 올 때까지 돌린다.
+        let (mut offset, mut texts, mut shapes) = (0.0, Vec::new(), Vec::new());
+        let mut last_picture = picture;
+        for _ in 0..30 {
+            (offset, last_picture, texts, shapes) = frame(&mut state, Vec::new());
+        }
+        Outcome {
+            panel_offset: offset,
+            texts,
+            picture: last_picture,
+            shapes,
+            state,
+        }
+    }
+
+    struct Outcome {
+        panel_offset: f32,
+        /// 마지막 프레임에 그려진 글자들.
+        texts: Vec<String>,
+        /// 마지막 프레임에 맵 그림이 놓인 자리.
+        picture: egui::Rect,
+        /// 마지막 프레임의 모든 도형.
+        shapes: Vec<egui::epaint::ClippedShape>,
+        state: AppState,
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn wheel_on_the_picture_zooms_the_map_and_keeps_the_panel_still() {
+        let before = input_on_the_picture(|_| {}, |_| Vec::new());
+        let after = input_on_the_picture(
+            |_| {},
+            |_| {
+                vec![vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -120.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                }]]
+            },
+        );
+        assert_eq!(after.panel_offset, 0.0, "패널이 같이 스크롤됐다");
+        assert!(
+            after.state.camera.zoom < before.state.camera.zoom,
+            "맵이 축소되지 않았다: {}",
+            after.state.camera.zoom
+        );
+    }
+
+    #[test]
+    fn dragging_the_picture_pans_the_map() {
+        let before = input_on_the_picture(|_| {}, |_| Vec::new());
+        let after = input_on_the_picture(
+            |_| {},
+            |start| {
+                let end = start + egui::vec2(60.0, 0.0);
+                vec![
+                    vec![button(start, true)],
+                    vec![egui::Event::PointerMoved(start + egui::vec2(30.0, 0.0))],
+                    vec![egui::Event::PointerMoved(end)],
+                    vec![button(end, false)],
+                ]
+            },
+        );
+        assert!(
+            after.state.camera.center.x < before.state.camera.center.x,
+            "카메라가 움직이지 않았다: {:?}",
+            after.state.camera.center
+        );
+    }
+
+    #[test]
+    fn clicking_a_mob_on_the_picture_hits_it() {
+        let after = input_on_the_picture(
+            |state| {
+                let frame = crate::life::LifeFrame {
+                    width: 40,
+                    height: 40,
+                    rgba: vec![255; 40 * 40 * 4],
+                    origin: (20, 20),
+                };
+                state.map_lifes = vec![crate::life::LifeView {
+                    hp: 100,
+                    position_x: state.camera.center.x,
+                    position_y: state.camera.center.y,
+                    animation: crate::life::LifeAnimation {
+                        frames: vec![frame],
+                        delays: vec![100],
+                    },
+                    ..Default::default()
+                }];
+            },
+            |at| vec![vec![button(at, true)], vec![button(at, false)]],
+        );
+        assert!(after.state.map_lifes[0].hp < 100, "몹이 맞지 않았다");
+    }
+
+    #[test]
+    fn hovering_the_picture_shows_the_map_tooltip() {
+        let after = input_on_the_picture(
+            |state| {
+                let center = state.camera.center;
+                state.map_tooltips = vec![crate::state::MapTooltipView {
+                    x1: center.x as i32 - 20,
+                    y1: center.y as i32 - 20,
+                    x2: center.x as i32 + 20,
+                    y2: center.y as i32 + 20,
+                    title: Some("마을 안내".to_owned()),
+                    desc: None,
+                }];
+            },
+            |_| Vec::new(),
+        );
+        assert!(
+            after.texts.iter().any(|t| t == "마을 안내"),
+            "툴팁이 없다: {:?}",
+            after.texts
+        );
+    }
+
+    #[test]
+    fn map_overlays_stay_inside_the_picture() {
+        let after = input_on_the_picture(
+            |state| {
+                let (x, y) = (state.camera.center.x as i32, state.camera.center.y as i32);
+                state.current_map = Some(wz_db::map::MapData {
+                    footholds: vec![wz_db::map::Foothold {
+                        x1: x - 10_000,
+                        y1: y,
+                        x2: x + 10_000,
+                        y2: y,
+                        ..Default::default()
+                    }],
+                    sky_whales: vec![wz_db::map::SkyWhale {
+                        name: "고래".to_owned(),
+                        start: (x - 10_000, y),
+                        end: (x + 10_000, y),
+                        ..Default::default()
+                    }],
+                    illuminant_clusters: vec![wz_db::map::IlluminantCluster {
+                        start: (x - 10_000, y),
+                        end: (x + 10_000, y),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+                state.map_lifes = vec![crate::life::LifeView {
+                    name: Some("주민".to_owned()),
+                    position_x: state.camera.center.x,
+                    position_y: state.camera.center.y,
+                    x,
+                    y,
+                    animation: crate::life::LifeAnimation {
+                        frames: vec![crate::life::LifeFrame {
+                            width: 40,
+                            height: 40,
+                            rgba: vec![255; 40 * 40 * 4],
+                            origin: (20, 20),
+                        }],
+                        delays: vec![100],
+                    },
+                    ..Default::default()
+                }];
+            },
+            |_| Vec::new(),
+        );
+        let allowed = after.picture.expand(0.5);
+        let mut kinds = std::collections::BTreeSet::new();
+        for clipped in &after.shapes {
+            let kind = match &clipped.shape {
+                egui::Shape::LineSegment { stroke, .. } if stroke.color == egui::Color32::GREEN => {
+                    "발판"
+                }
+                egui::Shape::LineSegment { stroke, .. } if stroke.color == egui::Color32::CYAN => {
+                    "스카이웨일"
+                }
+                egui::Shape::LineSegment { stroke, .. }
+                    if stroke.color == egui::Color32::from_rgb(255, 220, 120) =>
+                {
+                    "광원 경로"
+                }
+                egui::Shape::Circle(c) if c.fill == egui::Color32::YELLOW => "광원",
+                egui::Shape::Text(t) if t.galley.text() == "주민" => "이름",
+                egui::Shape::Text(t) if t.galley.text() == "고래" => "스카이웨일 이름",
+                _ => continue,
+            };
+            kinds.insert(kind);
+            assert!(
+                allowed.contains_rect(clipped.clip_rect),
+                "{kind} 덧그림이 그림 밖까지 그려진다: clip={:?} 그림={:?}",
+                clipped.clip_rect,
+                after.picture
+            );
+            // 너무 좁게 잘리면(가장자리 덧그림이 사라지면) 안 된다: 잘리는 영역이 그림 전체다.
+            assert!(
+                clipped.clip_rect.contains_rect(after.picture.shrink(0.5)),
+                "{kind} 덧그림이 그림보다 좁게 잘린다: clip={:?} 그림={:?}",
+                clipped.clip_rect,
+                after.picture
+            );
+        }
+        assert_eq!(kinds.len(), 6, "덧그림이 빠졌다: {kinds:?}");
+    }
+
+    /// 렌더 결과가 없어 대기 글자가 떠 있어도 휠은 맵을 확대·축소하고 패널은 움직이지 않는다.
+    /// 글자는 위젯이 아니라 그림이라 입력을 가져가지 않는다(#251 리뷰).
+    #[test]
+    fn waiting_label_leaves_the_wheel_to_the_map() {
+        let no_texture = |state: &mut AppState| {
+            state.viewport_texture = None;
+            state.viewport_dirty = false;
+        };
+        let before = input_on_the_picture(no_texture, |_| Vec::new());
+        let after = input_on_the_picture(no_texture, |_| {
+            vec![vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -120.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            }]]
+        });
+        assert_eq!(after.panel_offset, 0.0, "패널이 같이 스크롤됐다");
+        assert!(
+            after.state.camera.zoom < before.state.camera.zoom,
+            "대기 글자 위 휠로 맵이 축소되지 않았다: {}",
+            after.state.camera.zoom
+        );
+    }
+
+    /// 렌더 결과가 없으면 맵이 보이지 않으므로, 그 자리를 눌러도 몹이 맞지 않는다(#251 리뷰).
+    #[test]
+    fn waiting_state_ignores_clicks_on_the_hidden_map() {
+        let after = input_on_the_picture(
+            |state| {
+                state.viewport_texture = None;
+                state.viewport_dirty = false;
+                state.map_lifes = vec![crate::life::LifeView {
+                    hp: 100,
+                    position_x: state.camera.center.x,
+                    position_y: state.camera.center.y,
+                    animation: crate::life::LifeAnimation {
+                        frames: vec![crate::life::LifeFrame {
+                            width: 40,
+                            height: 40,
+                            rgba: vec![255; 40 * 40 * 4],
+                            origin: (20, 20),
+                        }],
+                        delays: vec![100],
+                    },
+                    ..Default::default()
+                }];
+            },
+            |at| vec![vec![button(at, true)], vec![button(at, false)]],
+        );
+        assert_eq!(after.state.map_lifes[0].hp, 100, "보이지 않는 몹이 맞았다");
+        assert_eq!(
+            after.state.map_lifes[0].state,
+            crate::life::LifeState::Alive,
+            "보이지 않는 몹이 맞았다"
+        );
+    }
+
+    /// 머리가 뷰포트 위로 나간 몹의 이름과, 끝이 뷰포트 밖인 스카이웨일의 이름도 뷰포트 안에 다 보인다.
+    #[test]
+    fn names_at_the_edge_stay_inside_the_picture() {
+        let after = input_on_the_picture(
+            |state| {
+                let center = state.camera.center;
+                let (half_w, half_h) = (
+                    state.viewport_size.0 as f32 / 2.0 / state.camera.zoom,
+                    state.viewport_size.1 as f32 / 2.0 / state.camera.zoom,
+                );
+                // 발은 위 가장자리에서 10px 아래, 머리(높이 40)는 30px 위로 나간다.
+                let feet_y = (center.y - half_h + 10.0 / state.camera.zoom) as i32;
+                state.map_lifes = vec![crate::life::LifeView {
+                    name: Some("꼭대기".to_owned()),
+                    x: center.x as i32,
+                    y: feet_y,
+                    position_x: center.x,
+                    position_y: feet_y as f32,
+                    animation: crate::life::LifeAnimation {
+                        frames: vec![crate::life::LifeFrame {
+                            width: 40,
+                            height: 40,
+                            rgba: vec![255; 40 * 40 * 4],
+                            origin: (20, 40),
+                        }],
+                        delays: vec![100],
+                    },
+                    ..Default::default()
+                }];
+                let (x, y) = (center.x as i32, center.y as i32);
+                state.current_map = Some(wz_db::map::MapData {
+                    sky_whales: vec![wz_db::map::SkyWhale {
+                        name: "먼고래".to_owned(),
+                        start: (x, y),
+                        end: (x + (half_w * 4.0) as i32, y),
+                        // 실제 데이터의 폭. 선은 셋이지만 이름은 하나여야 한다.
+                        width: 60,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+            },
+            |_| Vec::new(),
+        );
+        let inside = after.picture.expand(0.5);
+        for name in ["꼭대기", "먼고래"] {
+            let rects: Vec<egui::Rect> = after
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == name => {
+                        Some(c.shape.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                rects.len(),
+                1,
+                "{name} 이름이 한 번만 그려져야 한다: {rects:?}"
+            );
+            let rect = rects[0];
+            assert!(
+                inside.contains_rect(rect),
+                "{name} 이름이 뷰포트 밖으로 나가 잘린다: 글자={rect:?} 그림={:?}",
+                after.picture
+            );
+            // 그냥 안에만 있으면 안 되고, 잘린 자리(맨 위, 오른쪽 끝)에 붙어 있어야 한다. 도형의
+            // 경계는 글자 획이라 줄 높이의 여백만큼 안쪽에 있다.
+            match name {
+                "꼭대기" => assert!(
+                    rect.top() - after.picture.top() <= 4.0,
+                    "꼭대기 이름이 위 가장자리에 붙지 않았다: 글자={rect:?} 그림={:?}",
+                    after.picture
+                ),
+                _ => assert!(
+                    after.picture.right() - rect.right() <= 4.0,
+                    "먼고래 이름이 보이는 경로 끝에 있지 않다: 글자={rect:?} 그림={:?}",
+                    after.picture
+                ),
+            }
+        }
+    }
+
+    /// 이름은 지금 그려지는 몸을 따른다. 배치 점이 뷰포트 밖이어도 몸이 걸쳐 있으면 이름을 그리고,
+    /// 몸이 다 나갔으면 그리지 않는다(#251 리뷰).
+    #[test]
+    fn names_follow_the_drawn_body() {
+        let after = input_on_the_picture(
+            |state| {
+                let center = state.camera.center;
+                let zoom = state.camera.zoom;
+                let half_w = state.viewport_size.0 as f32 / 2.0 / zoom;
+                let life =
+                    |name: &str, spawn_x: f32, body_x: f32, origin_x: i32| crate::life::LifeView {
+                        name: Some(name.to_owned()),
+                        x: spawn_x as i32,
+                        y: center.y as i32,
+                        position_x: body_x,
+                        position_y: center.y,
+                        animation: crate::life::LifeAnimation {
+                            frames: vec![crate::life::LifeFrame {
+                                width: 40,
+                                height: 40,
+                                rgba: vec![255; 40 * 40 * 4],
+                                origin: (origin_x, 40),
+                            }],
+                            delays: vec![100],
+                        },
+                        ..Default::default()
+                    };
+                // 왼쪽 가장자리 밖 5px 에 선 몹: 몸(폭 40)의 15px 는 보인다.
+                let edge = center.x - half_w - 5.0 / zoom;
+                state.map_lifes = vec![
+                    life("걸친", edge, edge, 20),
+                    life("걸어온", center.x + half_w * 5.0, center.x, 20),
+                    life("나간", center.x, center.x - half_w - 100.0, 20),
+                    // origin 이 왼쪽 끝인 프레임: 몸은 배치 점 오른쪽으로 40 만큼 그려진다.
+                    life("왼쪽기준", center.x, center.x, 0),
+                ];
+            },
+            |_| Vec::new(),
+        );
+        let drawn = |name: &str| {
+            after.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    Some(c.shape.visual_bounding_rect())
+                }
+                _ => None,
+            })
+        };
+        let inside = after.picture.expand(0.5);
+        let edge = drawn("걸친").expect("몸이 걸친 몹의 이름이 없다");
+        assert!(inside.contains_rect(edge), "이름이 잘린다: {edge:?}");
+        let walked = drawn("걸어온").expect("걸어 들어온 몹의 이름이 없다");
+        assert!(
+            (walked.center().x - after.picture.center().x).abs() < 2.0,
+            "이름이 몸 위에 있지 않다: {walked:?}"
+        );
+        assert!(drawn("나간").is_none(), "몸이 안 보이는데 이름이 있다");
+        let left = drawn("왼쪽기준").expect("왼쪽기준 몹의 이름이 없다");
+        let body_center = after.picture.center().x + 20.0 * after.state.camera.zoom;
+        assert!(
+            (left.center().x - body_center).abs() < 2.0,
+            "이름이 몸 가운데가 아니다: 글자={left:?} 몸 가운데 x={body_center}"
+        );
+    }
+
+    #[test]
+    fn segments_are_clipped_to_the_rect() {
+        let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(10.0, 10.0));
+        let (a, b) = clip_segment(egui::pos2(5.0, 5.0), egui::pos2(25.0, 5.0), rect).unwrap();
+        assert_eq!((a, b), (egui::pos2(5.0, 5.0), egui::pos2(10.0, 5.0)));
+        let (a, b) = clip_segment(egui::pos2(-10.0, 5.0), egui::pos2(20.0, 5.0), rect).unwrap();
+        assert_eq!((a, b), (egui::pos2(0.0, 5.0), egui::pos2(10.0, 5.0)));
+        assert!(clip_segment(egui::pos2(-5.0, -5.0), egui::pos2(-1.0, 20.0), rect).is_none());
+        assert!(clip_segment(egui::pos2(20.0, 5.0), egui::pos2(30.0, 5.0), rect).is_none());
+    }
 }
