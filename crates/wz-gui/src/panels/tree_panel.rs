@@ -13,18 +13,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             .add_enabled(state.history.next_count() > 0, egui::Button::new("▶"))
             .on_hover_text("다시 이동 (Alt+→)")
             .clicked();
-        // 입력칸 등 다른 위젯이 키보드를 쓰는 동안에는 Alt+←/→ 를 그 위젯에 맡긴다(입력칸에서는
-        // 단어 단위 커서 이동이다).
-        let keyboard_taken = ui.ctx().egui_wants_keyboard_input();
-        let (alt_back, alt_forward) = ui.ctx().input(|i| {
-            (
-                !keyboard_taken && i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft),
-                !keyboard_taken && i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight),
-            )
-        });
-        if back || alt_back {
+        let shortcut = history_shortcut(ui.ctx());
+        if back || shortcut == Some(true) {
             async_io::navigate_history(state, true);
-        } else if forward || alt_forward {
+        } else if forward || shortcut == Some(false) {
             async_io::navigate_history(state, false);
         }
     });
@@ -89,4 +81,82 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 async_io::render_row(ui, state, row);
             }
         });
+}
+
+/// 이번 프레임의 Alt+←(`Some(true)`, 이동 취소)·Alt+→(`Some(false)`, 다시 이동).
+///
+/// 포커스된 위젯이 있으면 방향키는 그 위젯 몫이라 기록을 옮기지 않는다. 입력칸은 Alt+←/→ 를 단어
+/// 단위 커서 이동에, Tab 으로 고른 슬라이더·DragValue 는 값 바꾸기에 쓴다. 맵 키보드 이동도 같은
+/// 규칙으로 방향키를 양보한다(`render_bridge`).
+fn history_shortcut(ctx: &egui::Context) -> Option<bool> {
+    if ctx.egui_wants_keyboard_input() {
+        return None;
+    }
+    ctx.input(|i| {
+        if !i.modifiers.alt {
+            None
+        } else if i.key_pressed(egui::Key::ArrowLeft) {
+            Some(true)
+        } else if i.key_pressed(egui::Key::ArrowRight) {
+            Some(false)
+        } else {
+            None
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::history_shortcut;
+
+    /// 입력칸에 `focus_text` 대로 포커스를 주고 Alt 와 `key` 를 눌렀을 때의 기록 이동.
+    fn alt_press(focus_text: bool, key: egui::Key) -> Option<bool> {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let mut seen = None;
+        for frame in 0..4 {
+            let events = if frame == 2 {
+                vec![
+                    egui::Event::ModifiersChanged(egui::Modifiers::ALT),
+                    egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::ALT,
+                    },
+                ]
+            } else {
+                Vec::new()
+            };
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                let edit = ui.add(egui::TextEdit::singleline(&mut text));
+                if focus_text && frame == 0 {
+                    edit.request_focus();
+                }
+                if frame == 2 {
+                    seen = history_shortcut(ui.ctx());
+                }
+            });
+            out.drop_without_applying_deltas();
+        }
+        seen
+    }
+
+    #[test]
+    fn alt_arrows_move_history_without_a_focused_widget() {
+        assert_eq!(alt_press(false, egui::Key::ArrowLeft), Some(true));
+        assert_eq!(alt_press(false, egui::Key::ArrowRight), Some(false));
+    }
+
+    /// 입력칸에 포커스가 있으면 Alt+←/→ 는 입력칸의 단어 이동이라 기록을 옮기지 않는다.
+    #[test]
+    fn alt_arrows_stay_with_a_focused_text_field() {
+        assert_eq!(alt_press(true, egui::Key::ArrowLeft), None);
+        assert_eq!(alt_press(true, egui::Key::ArrowRight), None);
+    }
 }
