@@ -535,17 +535,21 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         state.viewport_dirty = true;
         ui.ctx().request_repaint();
     }
-    // 원본 키보드 카메라 이동 (방향키/WASD, Ctrl 부스트, 관성 감쇠). 검색·Lua·설정 같은 입력칸에
-    // 글자를 치는 동안에는 카메라를 움직이지 않는다(#251 리뷰). 남은 관성은 그대로 줄어든다.
+    // 원본 키보드 카메라 이동 (방향키/WASD, Ctrl 부스트, 관성 감쇠). 다른 위젯이 키보드를 쓰는
+    // 동안에는 카메라를 움직이지 않는다: 입력칸에 글자를 칠 때, Tab 으로 고른 슬라이더를 방향키로
+    // 움직일 때(#251·#252 리뷰). 포커스는 클릭이 아니라 입력칸·Tab 으로만 생기므로 맵을 쓰는
+    // 평소에는 막히지 않는다. Alt+←/→ 는 트리 기록 이동이라 쓰지 않는다. 이미 생긴 관성은 막지 않고
+    // 그대로 줄어든다.
     {
-        let typing = ui.ctx().text_edit_focused();
-        let (left, right, up, down, boost) = ui.input(|i| {
+        let keyboard_taken = ui.ctx().egui_wants_keyboard_input();
+        let (left, right, up, down, boost, alt) = ui.input(|i| {
             (
                 i.key_down(egui::Key::ArrowLeft) || i.key_down(egui::Key::A),
                 i.key_down(egui::Key::ArrowRight) || i.key_down(egui::Key::D),
                 i.key_down(egui::Key::ArrowUp) || i.key_down(egui::Key::W),
                 i.key_down(egui::Key::ArrowDown) || i.key_down(egui::Key::S),
                 i.modifiers.ctrl,
+                i.modifiers.alt,
             )
         });
         let mut dir = glam::Vec2::ZERO;
@@ -561,7 +565,7 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         if down {
             dir.y += 1.0;
         }
-        if typing {
+        if keyboard_taken || alt {
             dir = glam::Vec2::ZERO;
         }
         crate::camera_input::step(
@@ -1733,56 +1737,146 @@ mod viewport_input_tests {
         );
     }
 
+    /// 키보드 팬 시험에서 포커스를 줄 위젯.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Focus {
+        None,
+        Text,
+        Slider,
+    }
+
+    struct Pan {
+        /// 카메라가 움직인 거리.
+        moved: f32,
+        /// 마지막 프레임의 관성 속도.
+        velocity: glam::Vec2,
+        /// 슬라이더 값(처음 5.0).
+        slider: f32,
+    }
+
+    /// 입력칸·슬라이더를 뷰포트와 같은 화면에 두고, `focus` 위젯에 포커스를 준 뒤 `key` 를
+    /// `modifiers` 와 함께 누른 채 `frames` 프레임을 돌린다. `velocity` 는 처음 관성이다.
+    fn pan_with_key(
+        focus: Focus,
+        key: Option<(egui::Key, egui::Modifiers)>,
+        velocity: glam::Vec2,
+        frames: usize,
+    ) -> Pan {
+        let ctx = egui::Context::default();
+        let mut state = AppState {
+            camera_key_velocity: velocity,
+            ..Default::default()
+        };
+        let start = state.camera.center;
+        let mut text = String::new();
+        let mut slider = 5.0_f32;
+        for frame in 0..frames {
+            let events = match key {
+                // 실제 창처럼 수정자 상태를 먼저 알리고 키를 누른다.
+                Some((key, modifiers)) if frame == 2 => vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    },
+                ],
+                _ => Vec::new(),
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 1400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let edit = ui.add(egui::TextEdit::singleline(&mut text));
+                    let rail = ui.add(egui::Slider::new(&mut slider, 0.0..=10.0));
+                    if frame == 0 {
+                        match focus {
+                            Focus::None => {}
+                            Focus::Text => edit.request_focus(),
+                            Focus::Slider => rail.request_focus(),
+                        }
+                    }
+                    render_viewport(ui, &mut state);
+                });
+            });
+            out.drop_without_applying_deltas();
+        }
+        Pan {
+            moved: (state.camera.center - start).length(),
+            velocity: state.camera_key_velocity,
+            slider,
+        }
+    }
+
+    fn press(key: egui::Key, modifiers: egui::Modifiers) -> Option<(egui::Key, egui::Modifiers)> {
+        Some((key, modifiers))
+    }
+
     /// 입력칸에 글자를 치는 동안 WASD·방향키는 맵 카메라를 움직이지 않는다. 입력칸에 포커스가
     /// 없으면 같은 키로 카메라가 움직인다(대조군).
     #[test]
     fn typing_in_a_text_field_does_not_pan_the_map() {
-        fn camera_moved(text_focused: bool) -> f32 {
-            let ctx = egui::Context::default();
-            let mut state = AppState::default();
-            let start = state.camera.center;
-            let mut text = String::new();
-            for frame in 0..12 {
-                let events = if frame == 2 {
-                    vec![egui::Event::Key {
-                        key: egui::Key::D,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: egui::Modifiers::NONE,
-                    }]
-                } else {
-                    Vec::new()
-                };
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(800.0, 1400.0),
-                    )),
-                    events,
-                    ..Default::default()
-                };
-                let out = ctx.run_ui(input, |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let edit = ui.add(egui::TextEdit::singleline(&mut text));
-                        if text_focused && frame == 0 {
-                            edit.request_focus();
-                        }
-                        render_viewport(ui, &mut state);
-                    });
-                });
-                out.drop_without_applying_deltas();
-            }
-            (state.camera.center - start).length()
-        }
+        let d = press(egui::Key::D, egui::Modifiers::NONE);
         assert!(
-            camera_moved(false) > 0.0,
+            pan_with_key(Focus::None, d, glam::Vec2::ZERO, 12).moved > 0.0,
             "입력칸 밖에서 D 키로 카메라가 움직이지 않았다"
         );
         assert_eq!(
-            camera_moved(true),
+            pan_with_key(Focus::Text, d, glam::Vec2::ZERO, 12).moved,
             0.0,
             "입력칸에 글자를 치는데 카메라가 움직였다"
+        );
+    }
+
+    /// Tab 으로 고른 슬라이더를 방향키로 움직이면 슬라이더만 움직이고 맵은 그대로다(#252 리뷰).
+    #[test]
+    fn arrow_keys_on_a_focused_slider_do_not_pan_the_map() {
+        let right = press(egui::Key::ArrowRight, egui::Modifiers::NONE);
+        assert!(
+            pan_with_key(Focus::None, right, glam::Vec2::ZERO, 12).moved > 0.0,
+            "포커스 없이 → 로 카메라가 움직이지 않았다"
+        );
+        let pan = pan_with_key(Focus::Slider, right, glam::Vec2::ZERO, 12);
+        assert!(
+            pan.slider > 5.0,
+            "슬라이더가 → 를 받지 못했다: {}",
+            pan.slider
+        );
+        assert_eq!(pan.moved, 0.0, "슬라이더를 움직이는데 카메라도 움직였다");
+    }
+
+    /// Alt+←/→ 는 트리 기록 이동이라 맵을 움직이지 않는다(#252 리뷰).
+    #[test]
+    fn alt_arrows_for_tree_history_do_not_pan_the_map() {
+        for key in [egui::Key::ArrowLeft, egui::Key::ArrowRight] {
+            let pan = pan_with_key(
+                Focus::None,
+                press(key, egui::Modifiers::ALT),
+                glam::Vec2::ZERO,
+                12,
+            );
+            assert_eq!(pan.moved, 0.0, "Alt+{key:?} 로 카메라가 움직였다");
+        }
+    }
+
+    /// 포커스가 입력칸으로 넘어가기 전에 생긴 관성은 막지 않고 원래대로 줄어들어 멈춘다(의도).
+    #[test]
+    fn inertia_from_before_the_focus_change_decays_and_stops() {
+        let pan = pan_with_key(Focus::Text, None, glam::vec2(10.0, 0.0), 80);
+        assert_eq!(pan.velocity, glam::Vec2::ZERO, "관성이 멈추지 않았다");
+        // 10 에서 매 프레임 0.92 배: 합은 10 / (1 - 0.92) = 125 를 넘지 않는다.
+        assert!(
+            pan.moved > 100.0 && pan.moved <= 125.0,
+            "관성으로 움직인 거리가 맞지 않다: {}",
+            pan.moved
         );
     }
 
