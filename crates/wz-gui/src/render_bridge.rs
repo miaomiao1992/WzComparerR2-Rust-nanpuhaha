@@ -535,19 +535,38 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         state.viewport_dirty = true;
         ui.ctx().request_repaint();
     }
-    // 원본 키보드 카메라 이동 (방향키/WASD, Ctrl 부스트, 관성 감쇠). 검색·Lua·설정 같은 입력칸에
-    // 글자를 치는 동안에는 카메라를 움직이지 않는다(#251 리뷰). 남은 관성은 그대로 줄어든다.
+    // 원본 키보드 카메라 이동 (방향키/WASD, Ctrl 부스트, 관성 감쇠). 다른 위젯이 같은 키를 쓰는
+    // 동안에는 그 키로 카메라를 움직이지 않는다(#251·#252·#253 리뷰).
+    // - 글자 입력칸(DragValue 편집 포함)에 포커스가 있으면 WASD 도 방향키도 쓰지 않는다.
+    // - 다른 위젯(Tab 으로 고른 슬라이더·버튼 등)에 포커스가 있으면 방향키만 양보한다. WASD 를 쓰는
+    //   위젯은 글자 입력칸뿐이다.
+    // - Alt+←/→ 는 트리 기록 이동이라 쓰지 않는다. Alt+↑/↓ 와 Alt+WASD 는 그대로 움직인다.
+    // 포커스는 입력칸·DragValue 클릭과 Tab 으로 생기고, 그 위젯 밖을 클릭하면 풀린다. 뷰포트 자신은
+    // 포커스를 받지 않는다(아래 `allocate_response`). 이미 생긴 관성은 막지 않고 그대로 줄어든다.
     {
         let typing = ui.ctx().text_edit_focused();
-        let (left, right, up, down, boost) = ui.input(|i| {
+        let widget_focused = ui.ctx().egui_wants_keyboard_input();
+        let (wasd, arrows, boost) = ui.input(|i| {
+            let alt = i.modifiers.alt;
             (
-                i.key_down(egui::Key::ArrowLeft) || i.key_down(egui::Key::A),
-                i.key_down(egui::Key::ArrowRight) || i.key_down(egui::Key::D),
-                i.key_down(egui::Key::ArrowUp) || i.key_down(egui::Key::W),
-                i.key_down(egui::Key::ArrowDown) || i.key_down(egui::Key::S),
+                [
+                    i.key_down(egui::Key::A),
+                    i.key_down(egui::Key::D),
+                    i.key_down(egui::Key::W),
+                    i.key_down(egui::Key::S),
+                ],
+                [
+                    i.key_down(egui::Key::ArrowLeft) && !alt,
+                    i.key_down(egui::Key::ArrowRight) && !alt,
+                    i.key_down(egui::Key::ArrowUp),
+                    i.key_down(egui::Key::ArrowDown),
+                ],
                 i.modifiers.ctrl,
             )
         });
+        let wasd = if typing { [false; 4] } else { wasd };
+        let arrows = if widget_focused { [false; 4] } else { arrows };
+        let [left, right, up, down] = std::array::from_fn(|k| wasd[k] || arrows[k]);
         let mut dir = glam::Vec2::ZERO;
         if left {
             dir.x -= 1.0;
@@ -561,9 +580,6 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
         if down {
             dir.y += 1.0;
         }
-        if typing {
-            dir = glam::Vec2::ZERO;
-        }
         crate::camera_input::step(
             &mut state.camera_key_velocity,
             &mut state.camera.center,
@@ -576,9 +592,10 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
             ui.ctx().request_repaint();
         }
     }
+    // 클릭·끌기만 받는다. 포커스를 받으면(Tab 정지점) 위의 키보드 이동이 자기 포커스에 막힌다.
     let resp = ui.allocate_response(
         egui::vec2(state.viewport_size.0 as f32, state.viewport_size.1 as f32),
-        egui::Sense::click_and_drag(),
+        egui::Sense::CLICK | egui::Sense::DRAG,
     );
     if resp.dragged() {
         if let Some(pos) = resp.interact_pointer_pos() {
@@ -1733,57 +1750,260 @@ mod viewport_input_tests {
         );
     }
 
-    /// 입력칸에 글자를 치는 동안 WASD·방향키는 맵 카메라를 움직이지 않는다. 입력칸에 포커스가
-    /// 없으면 같은 키로 카메라가 움직인다(대조군).
-    #[test]
-    fn typing_in_a_text_field_does_not_pan_the_map() {
-        fn camera_moved(text_focused: bool) -> f32 {
-            let ctx = egui::Context::default();
-            let mut state = AppState::default();
-            let start = state.camera.center;
-            let mut text = String::new();
-            for frame in 0..12 {
-                let events = if frame == 2 {
-                    vec![egui::Event::Key {
-                        key: egui::Key::D,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: egui::Modifiers::NONE,
-                    }]
-                } else {
-                    Vec::new()
-                };
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(800.0, 1400.0),
-                    )),
-                    events,
-                    ..Default::default()
-                };
-                let out = ctx.run_ui(input, |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let edit = ui.add(egui::TextEdit::singleline(&mut text));
-                        if text_focused && frame == 0 {
-                            edit.request_focus();
-                        }
-                        render_viewport(ui, &mut state);
-                    });
-                });
-                out.drop_without_applying_deltas();
-            }
-            (state.camera.center - start).length()
+    /// 키보드 팬 시험에서 포커스를 줄 위젯.
+    #[derive(Clone, Copy)]
+    enum Focus {
+        None,
+        Text,
+        Button,
+        Slider,
+    }
+
+    /// 키를 누르기 전에 하는 일.
+    #[derive(Clone, Copy)]
+    enum Before {
+        Nothing,
+        /// 맵 그림 가운데를 한 번 클릭한다.
+        ClickMap,
+        /// Tab 을 한 번 누른다.
+        Tab,
+    }
+
+    struct Pan {
+        /// 카메라가 움직인 거리.
+        moved: f32,
+        /// 마지막 프레임의 관성 속도.
+        velocity: glam::Vec2,
+        /// 슬라이더 값(처음 5.0).
+        slider: f32,
+    }
+
+    fn key_event(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
         }
+    }
+
+    /// 입력칸·버튼·슬라이더를 뷰포트와 같은 화면에 두고(`widgets` 가 거짓이면 뷰포트만),
+    /// 첫 프레임에 `focus` 위젯에 포커스를 준다. 다음 프레임들에서 `before` 를 하고, 그다음
+    /// 프레임에 `key` 를 수정자와 함께 눌러 둔 채 `frames` 프레임까지 돌린다. `velocity` 는 처음
+    /// 관성이다.
+    fn pan_with_key(
+        widgets: bool,
+        focus: Focus,
+        before: Before,
+        key: Option<(egui::Key, egui::Modifiers)>,
+        velocity: glam::Vec2,
+        frames: usize,
+    ) -> Pan {
+        let ctx = egui::Context::default();
+        let mut state = AppState {
+            camera_key_velocity: velocity,
+            ..Default::default()
+        };
+        let start = state.camera.center;
+        let mut text = String::new();
+        let mut slider = 5.0_f32;
+        let mut map_center = egui::Pos2::ZERO;
+        // 0: 포커스 요청, 1·2: `before`, 3: 키 누르기. 포커스 요청은 다음 프레임에 적용된다.
+        const KEY_FRAME: usize = 3;
+        for frame in 0..frames {
+            let events = match (frame, before, key) {
+                (1, Before::ClickMap, _) => vec![
+                    egui::Event::PointerMoved(map_center),
+                    egui::Event::PointerButton {
+                        pos: map_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                (2, Before::ClickMap, _) => vec![egui::Event::PointerButton {
+                    pos: map_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                (1, Before::Tab, _) => vec![key_event(egui::Key::Tab, true, egui::Modifiers::NONE)],
+                (2, Before::Tab, _) => {
+                    vec![key_event(egui::Key::Tab, false, egui::Modifiers::NONE)]
+                }
+                // 실제 창처럼 수정자 상태를 먼저 알리고 키를 누른다.
+                (KEY_FRAME, _, Some((key, modifiers))) => vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    key_event(key, true, modifiers),
+                ],
+                _ => Vec::new(),
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 1400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if widgets {
+                        let edit = ui.add(egui::TextEdit::singleline(&mut text));
+                        let button = ui.button("버튼");
+                        let rail = ui.add(egui::Slider::new(&mut slider, 0.0..=10.0));
+                        if frame == 0 {
+                            match focus {
+                                Focus::None => {}
+                                Focus::Text => edit.request_focus(),
+                                Focus::Button => button.request_focus(),
+                                Focus::Slider => rail.request_focus(),
+                            }
+                        }
+                    }
+                    render_viewport(ui, &mut state);
+                });
+            });
+            // 렌더 결과가 없으므로 뷰포트 가운데에 대기 글자가 있다. 그 자리가 맵 가운데다.
+            if let Some(center) = out.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == VIEWPORT_WAITING => {
+                    Some(c.shape.visual_bounding_rect().center())
+                }
+                _ => None,
+            }) {
+                map_center = center;
+            }
+            out.drop_without_applying_deltas();
+        }
+        Pan {
+            moved: (state.camera.center - start).length(),
+            velocity: state.camera_key_velocity,
+            slider,
+        }
+    }
+
+    /// 위젯이 있는 화면에서, 처음 관성 없이 12 프레임.
+    fn pan(focus: Focus, before: Before, key: egui::Key, modifiers: egui::Modifiers) -> Pan {
+        pan_with_key(
+            true,
+            focus,
+            before,
+            Some((key, modifiers)),
+            glam::Vec2::ZERO,
+            12,
+        )
+    }
+
+    const NO_MODS: egui::Modifiers = egui::Modifiers::NONE;
+
+    /// 입력칸에 포커스가 있는 동안 WASD·방향키는 맵 카메라를 움직이지 않는다. 포커스가 없으면 같은
+    /// 키로 카메라가 움직인다(대조군).
+    #[test]
+    fn text_field_focus_keeps_wasd_and_arrows_off_the_map() {
+        for key in [egui::Key::D, egui::Key::ArrowRight] {
+            assert!(
+                pan(Focus::None, Before::Nothing, key, NO_MODS).moved > 0.0,
+                "포커스 없이 {key:?} 로 카메라가 움직이지 않았다"
+            );
+            assert_eq!(
+                pan(Focus::Text, Before::Nothing, key, NO_MODS).moved,
+                0.0,
+                "입력칸에 포커스가 있는데 {key:?} 로 카메라가 움직였다"
+            );
+        }
+    }
+
+    /// 입력칸 밖(맵)을 클릭하면 입력칸 포커스가 풀려 다시 키보드로 움직인다.
+    #[test]
+    fn clicking_the_map_gives_the_keys_back() {
+        let pan = pan(Focus::Text, Before::ClickMap, egui::Key::D, NO_MODS);
         assert!(
-            camera_moved(false) > 0.0,
-            "입력칸 밖에서 D 키로 카메라가 움직이지 않았다"
+            pan.moved > 0.0,
+            "맵을 클릭한 뒤에도 D 로 카메라가 움직이지 않았다"
+        );
+    }
+
+    /// Tab 으로 고른 슬라이더를 방향키로 움직이면 슬라이더만 움직이고 맵은 그대로다(#252 리뷰).
+    #[test]
+    fn arrow_keys_on_a_focused_slider_do_not_pan_the_map() {
+        let pan = pan(
+            Focus::Slider,
+            Before::Nothing,
+            egui::Key::ArrowRight,
+            NO_MODS,
+        );
+        assert!(
+            pan.slider > 5.0,
+            "슬라이더가 → 를 받지 못했다: {}",
+            pan.slider
+        );
+        assert_eq!(pan.moved, 0.0, "슬라이더를 움직이는데 카메라도 움직였다");
+    }
+
+    /// 버튼처럼 글자를 받지 않는 위젯에 포커스가 있으면 방향키만 양보하고 WASD 로는 움직인다
+    /// (#253 리뷰).
+    #[test]
+    fn a_focused_button_leaves_wasd_to_the_map() {
+        assert!(
+            pan(Focus::Button, Before::Nothing, egui::Key::D, NO_MODS).moved > 0.0,
+            "버튼에 포커스가 있다고 D 로 카메라가 움직이지 않았다"
         );
         assert_eq!(
-            camera_moved(true),
+            pan(
+                Focus::Button,
+                Before::Nothing,
+                egui::Key::ArrowRight,
+                NO_MODS
+            )
+            .moved,
             0.0,
-            "입력칸에 글자를 치는데 카메라가 움직였다"
+            "포커스된 버튼이 있는데 → 로 카메라가 움직였다"
         );
+    }
+
+    /// 뷰포트는 Tab 정지점이 아니다. 뷰포트만 있는 화면에서 Tab 을 눌러도 방향키로 움직인다
+    /// (#253 리뷰: 뷰포트가 포커스를 받으면 자기 포커스에 키보드 이동이 막혔다).
+    #[test]
+    fn tab_does_not_focus_the_viewport() {
+        let pan = pan_with_key(
+            false,
+            Focus::None,
+            Before::Tab,
+            Some((egui::Key::ArrowRight, NO_MODS)),
+            glam::Vec2::ZERO,
+            12,
+        );
+        assert!(pan.moved > 0.0, "Tab 뒤에 → 로 카메라가 움직이지 않았다");
+    }
+
+    /// Alt+←/→ 는 트리 기록 이동이라 맵을 움직이지 않는다(#252 리뷰). Alt+↑ 와 Alt+D 는 그대로
+    /// 움직인다(대조군, #253 리뷰).
+    #[test]
+    fn alt_arrows_for_tree_history_do_not_pan_the_map() {
+        for key in [egui::Key::ArrowLeft, egui::Key::ArrowRight] {
+            let pan = pan(Focus::None, Before::Nothing, key, egui::Modifiers::ALT);
+            assert_eq!(pan.moved, 0.0, "Alt+{key:?} 로 카메라가 움직였다");
+        }
+        for key in [egui::Key::ArrowUp, egui::Key::D] {
+            let pan = pan(Focus::None, Before::Nothing, key, egui::Modifiers::ALT);
+            assert!(pan.moved > 0.0, "Alt+{key:?} 로 카메라가 움직이지 않았다");
+        }
+    }
+
+    /// 포커스가 입력칸으로 넘어가기 전에 생긴 관성은 막지 않고 원래대로 줄어들어 멈춘다(의도).
+    #[test]
+    fn inertia_from_before_the_focus_change_decays_and_stops() {
+        let pan = pan_with_key(
+            true,
+            Focus::Text,
+            Before::Nothing,
+            None,
+            glam::vec2(10.0, 0.0),
+            80,
+        );
+        assert!(pan.moved > 0.0, "관성으로 움직이지 않았다");
+        assert_eq!(pan.velocity, glam::Vec2::ZERO, "관성이 멈추지 않았다");
     }
 
     /// 머리가 뷰포트 위로 나간 몹의 이름과, 끝이 뷰포트 밖인 스카이웨일의 이름도 뷰포트 안에 다 보인다.
