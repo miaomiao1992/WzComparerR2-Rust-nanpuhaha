@@ -13,10 +13,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             .add_enabled(state.history.next_count() > 0, egui::Button::new("▶"))
             .on_hover_text("다시 이동 (Alt+→)")
             .clicked();
+        // 입력칸 등 다른 위젯이 키보드를 쓰는 동안에는 Alt+←/→ 를 그 위젯에 맡긴다(입력칸에서는
+        // 단어 단위 커서 이동이다).
+        let keyboard_taken = ui.ctx().egui_wants_keyboard_input();
         let (alt_back, alt_forward) = ui.ctx().input(|i| {
             (
-                i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft),
-                i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight),
+                !keyboard_taken && i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft),
+                !keyboard_taken && i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight),
             )
         });
         if back || alt_back {
