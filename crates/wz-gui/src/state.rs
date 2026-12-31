@@ -327,6 +327,8 @@ pub struct AppState {
     /// 현재 맵 ID (월드맵 `curPos` 마커).
     pub worldmap_current_map: Option<i32>,
     pub camera_key_velocity: glam::Vec2,
+    /// 키보드 팬 키(A·D·W·S·←·→·↑·↓) 중, 다른 위젯이 쓰는 동안 눌렸던 키. 뗄 때까지 팬에 쓰지 않는다.
+    pub camera_key_held_elsewhere: [bool; 8],
     pub map_minimap_icon_textures: Option<MinimapIconTextures>,
     pub skill_view: Option<crate::skill::SkillView>,
     pub skill_time: f64,
@@ -558,6 +560,7 @@ impl Default for AppState {
             worldmap_status: "월드맵을 불러오세요".into(),
             worldmap_current_map: None,
             camera_key_velocity: glam::Vec2::ZERO,
+            camera_key_held_elsewhere: [false; 8],
             map_minimap_icon_textures: None,
             skill_view: None,
             skill_time: 0.0,

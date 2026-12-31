@@ -541,43 +541,47 @@ pub fn render_viewport(ui: &mut egui::Ui, state: &mut AppState) {
     // - 다른 위젯(Tab 으로 고른 슬라이더·버튼 등)에 포커스가 있으면 방향키만 양보한다. WASD 를 쓰는
     //   위젯은 글자 입력칸뿐이다.
     // - Alt+←/→ 는 트리 기록 이동이라 쓰지 않는다. Alt+↑/↓ 와 Alt+WASD 는 그대로 움직인다.
+    // - 다른 위젯이 쓰는 동안 눌린 키는 그 키를 뗄 때까지 쓰지 않는다. Alt+→ 에서 Alt 를 먼저 떼거나,
+    //   키를 누른 채 입력칸 밖을 클릭해도 같은 누름으로 맵이 움직이지 않는다.
     // 포커스는 입력칸·DragValue 클릭과 Tab 으로 생기고, 그 위젯 밖을 클릭하면 풀린다. 뷰포트 자신은
     // 포커스를 받지 않는다(아래 `allocate_response`). 이미 생긴 관성은 막지 않고 그대로 줄어든다.
     {
         let typing = ui.ctx().text_edit_focused();
         let widget_focused = ui.ctx().egui_wants_keyboard_input();
-        let (wasd, arrows, boost) = ui.input(|i| {
-            let alt = i.modifiers.alt;
+        let (down, alt, boost) = ui.input(|i| {
             (
-                [
-                    i.key_down(egui::Key::A),
-                    i.key_down(egui::Key::D),
-                    i.key_down(egui::Key::W),
-                    i.key_down(egui::Key::S),
-                ],
-                [
-                    i.key_down(egui::Key::ArrowLeft) && !alt,
-                    i.key_down(egui::Key::ArrowRight) && !alt,
-                    i.key_down(egui::Key::ArrowUp),
-                    i.key_down(egui::Key::ArrowDown),
-                ],
+                PAN_KEYS.map(|key| i.key_down(key)),
+                i.modifiers.alt,
                 i.modifiers.ctrl,
             )
         });
-        let wasd = if typing { [false; 4] } else { wasd };
-        let arrows = if widget_focused { [false; 4] } else { arrows };
-        let [left, right, up, down] = std::array::from_fn(|k| wasd[k] || arrows[k]);
+        let held = &mut state.camera_key_held_elsewhere;
+        let mut pressed = [false; 8];
+        for k in 0..PAN_KEYS.len() {
+            let taken = match PAN_KEYS[k] {
+                egui::Key::A | egui::Key::D | egui::Key::W | egui::Key::S => typing,
+                egui::Key::ArrowLeft | egui::Key::ArrowRight => widget_focused || alt,
+                _ => widget_focused,
+            };
+            if !down[k] {
+                held[k] = false;
+            } else if taken {
+                held[k] = true;
+            }
+            pressed[k] = down[k] && !held[k];
+        }
+        let [a, d, w, s, left, right, up, down] = pressed;
         let mut dir = glam::Vec2::ZERO;
-        if left {
+        if a || left {
             dir.x -= 1.0;
         }
-        if right {
+        if d || right {
             dir.x += 1.0;
         }
-        if up {
+        if w || up {
             dir.y -= 1.0;
         }
-        if down {
+        if s || down {
             dir.y += 1.0;
         }
         crate::camera_input::step(
@@ -1129,6 +1133,18 @@ fn path_offsets(width: i32) -> [f32; 3] {
     let half = (width / 2) as f32;
     [0.0, -half, half]
 }
+
+/// 키보드 팬 키. 순서대로 A·D·W·S·←·→·↑·↓ 이고 `camera_key_held_elsewhere` 가 같은 순서를 쓴다.
+const PAN_KEYS: [egui::Key; 8] = [
+    egui::Key::A,
+    egui::Key::D,
+    egui::Key::W,
+    egui::Key::S,
+    egui::Key::ArrowLeft,
+    egui::Key::ArrowRight,
+    egui::Key::ArrowUp,
+    egui::Key::ArrowDown,
+];
 
 /// 렌더 결과가 아직 없을 때 뷰포트 가운데에 그리는 글자.
 const VIEWPORT_WAITING: &str = "(뷰포트 렌더링 대기)";
@@ -1769,9 +1785,21 @@ mod viewport_input_tests {
         Tab,
     }
 
+    /// 키를 누른 채 하는 일.
+    #[derive(Clone, Copy)]
+    enum After {
+        Nothing,
+        /// 키는 그대로 누른 채 수정자(Alt 등)만 뗀다.
+        ReleaseModifiers,
+        /// 키는 그대로 누른 채 맵 그림 가운데를 한 번 클릭한다.
+        ClickMap,
+    }
+
     struct Pan {
         /// 카메라가 움직인 거리.
         moved: f32,
+        /// 카메라가 움직인 방향과 거리(월드).
+        delta: glam::Vec2,
         /// 마지막 프레임의 관성 속도.
         velocity: glam::Vec2,
         /// 슬라이더 값(처음 5.0).
@@ -1790,50 +1818,71 @@ mod viewport_input_tests {
 
     /// 입력칸·버튼·슬라이더를 뷰포트와 같은 화면에 두고(`widgets` 가 거짓이면 뷰포트만),
     /// 첫 프레임에 `focus` 위젯에 포커스를 준다. 다음 프레임들에서 `before` 를 하고, 그다음
-    /// 프레임에 `key` 를 수정자와 함께 눌러 둔 채 `frames` 프레임까지 돌린다. `velocity` 는 처음
-    /// 관성이다.
+    /// 프레임에 `key` 를 수정자와 함께 눌러 둔 채 `after` 를 하며 `frames` 프레임까지 돌린다.
+    /// `velocity` 는 처음 관성이다.
     fn pan_with_key(
         widgets: bool,
         focus: Focus,
         before: Before,
         key: Option<(egui::Key, egui::Modifiers)>,
+        after: After,
         velocity: glam::Vec2,
         frames: usize,
     ) -> Pan {
         let ctx = egui::Context::default();
+        // 렌더를 시도하지 않게 해 둔다. 렌더러가 없는 환경에서는 렌더가 실패해 그 프레임에 대기
+        // 글자를 그리지 않으므로, 맵 가운데를 찾을 수 없다.
         let mut state = AppState {
             camera_key_velocity: velocity,
+            viewport_dirty: false,
             ..Default::default()
         };
         let start = state.camera.center;
         let mut text = String::new();
         let mut slider = 5.0_f32;
         let mut map_center = egui::Pos2::ZERO;
-        // 0: 포커스 요청, 1·2: `before`, 3: 키 누르기. 포커스 요청은 다음 프레임에 적용된다.
+        // 0: 포커스 요청, 1·2: `before`, 3: 키 누르기, 5·6: `after`. 포커스 요청은 다음 프레임에
+        // 적용된다. 키를 누르고 `after` 뒤에도 몇 프레임은 돌아야 팬을 볼 수 있다.
         const KEY_FRAME: usize = 3;
+        const AFTER_FRAME: usize = KEY_FRAME + 2;
+        assert!(
+            key.is_none() || frames > AFTER_FRAME + 3,
+            "키를 누른 뒤 돌릴 프레임이 모자란다: {frames}"
+        );
+        let click = |map_center: egui::Pos2, pressed: bool| {
+            assert_ne!(map_center, egui::Pos2::ZERO, "맵 가운데를 찾지 못했다");
+            egui::Event::PointerButton {
+                pos: map_center,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }
+        };
         for frame in 0..frames {
-            let events = match (frame, before, key) {
-                (1, Before::ClickMap, _) => vec![
+            let events = match (frame, before, key, after) {
+                (AFTER_FRAME, _, Some(_), After::ReleaseModifiers) => {
+                    vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]
+                }
+                (AFTER_FRAME, _, Some(_), After::ClickMap) => vec![
                     egui::Event::PointerMoved(map_center),
-                    egui::Event::PointerButton {
-                        pos: map_center,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: egui::Modifiers::NONE,
-                    },
+                    click(map_center, true),
                 ],
-                (2, Before::ClickMap, _) => vec![egui::Event::PointerButton {
-                    pos: map_center,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-                (1, Before::Tab, _) => vec![key_event(egui::Key::Tab, true, egui::Modifiers::NONE)],
-                (2, Before::Tab, _) => {
+                (f, _, Some(_), After::ClickMap) if f == AFTER_FRAME + 1 => {
+                    vec![click(map_center, false)]
+                }
+                (1, Before::ClickMap, _, _) => vec![
+                    egui::Event::PointerMoved(map_center),
+                    click(map_center, true),
+                ],
+                (2, Before::ClickMap, _, _) => vec![click(map_center, false)],
+                (1, Before::Tab, _, _) => {
+                    vec![key_event(egui::Key::Tab, true, egui::Modifiers::NONE)]
+                }
+                (2, Before::Tab, _, _) => {
                     vec![key_event(egui::Key::Tab, false, egui::Modifiers::NONE)]
                 }
                 // 실제 창처럼 수정자 상태를 먼저 알리고 키를 누른다.
-                (KEY_FRAME, _, Some((key, modifiers))) => vec![
+                (KEY_FRAME, _, Some((key, modifiers)), _) => vec![
                     egui::Event::ModifiersChanged(modifiers),
                     key_event(key, true, modifiers),
                 ],
@@ -1878,6 +1927,7 @@ mod viewport_input_tests {
         }
         Pan {
             moved: (state.camera.center - start).length(),
+            delta: state.camera.center - start,
             velocity: state.camera_key_velocity,
             slider,
         }
@@ -1885,11 +1935,22 @@ mod viewport_input_tests {
 
     /// 위젯이 있는 화면에서, 처음 관성 없이 12 프레임.
     fn pan(focus: Focus, before: Before, key: egui::Key, modifiers: egui::Modifiers) -> Pan {
+        pan_then(focus, before, key, modifiers, After::Nothing)
+    }
+
+    fn pan_then(
+        focus: Focus,
+        before: Before,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+        after: After,
+    ) -> Pan {
         pan_with_key(
             true,
             focus,
             before,
             Some((key, modifiers)),
+            after,
             glam::Vec2::ZERO,
             12,
         )
@@ -1924,7 +1985,8 @@ mod viewport_input_tests {
         );
     }
 
-    /// Tab 으로 고른 슬라이더를 방향키로 움직이면 슬라이더만 움직이고 맵은 그대로다(#252 리뷰).
+    /// 포커스된 슬라이더(실제로는 Tab 으로 고른다. 여기서는 `request_focus`)를 방향키로 움직이면
+    /// 슬라이더만 움직이고 맵은 그대로다(#252 리뷰).
     #[test]
     fn arrow_keys_on_a_focused_slider_do_not_pan_the_map() {
         let pan = pan(
@@ -1966,15 +2028,20 @@ mod viewport_input_tests {
     /// (#253 리뷰: 뷰포트가 포커스를 받으면 자기 포커스에 키보드 이동이 막혔다).
     #[test]
     fn tab_does_not_focus_the_viewport() {
-        let pan = pan_with_key(
+        let alone = pan_with_key(
             false,
             Focus::None,
             Before::Tab,
             Some((egui::Key::ArrowRight, NO_MODS)),
+            After::Nothing,
             glam::Vec2::ZERO,
             12,
         );
-        assert!(pan.moved > 0.0, "Tab 뒤에 → 로 카메라가 움직이지 않았다");
+        assert!(alone.moved > 0.0, "Tab 뒤에 → 로 카메라가 움직이지 않았다");
+        // 대조군: 위젯이 있으면 같은 Tab 이 첫 입력칸에 포커스를 주어 → 가 막힌다. Tab 이 이
+        // 하네스에서 실제로 포커스를 옮긴다는 것을 보인다.
+        let tabbed = pan(Focus::None, Before::Tab, egui::Key::ArrowRight, NO_MODS);
+        assert_eq!(tabbed.moved, 0.0, "Tab 으로 입력칸에 포커스가 가지 않았다");
     }
 
     /// Alt+←/→ 는 트리 기록 이동이라 맵을 움직이지 않는다(#252 리뷰). Alt+↑ 와 Alt+D 는 그대로
@@ -1999,11 +2066,63 @@ mod viewport_input_tests {
             Focus::Text,
             Before::Nothing,
             None,
+            After::Nothing,
             glam::vec2(10.0, 0.0),
             80,
         );
         assert!(pan.moved > 0.0, "관성으로 움직이지 않았다");
         assert_eq!(pan.velocity, glam::Vec2::ZERO, "관성이 멈추지 않았다");
+    }
+
+    /// 여덟 키가 각자 맞는 방향으로 움직인다(화면 위가 월드 y 감소, #253 리뷰).
+    #[test]
+    fn each_pan_key_moves_its_own_way() {
+        use egui::Key;
+        for (key, way) in [
+            (Key::A, glam::vec2(-1.0, 0.0)),
+            (Key::D, glam::vec2(1.0, 0.0)),
+            (Key::W, glam::vec2(0.0, -1.0)),
+            (Key::S, glam::vec2(0.0, 1.0)),
+            (Key::ArrowLeft, glam::vec2(-1.0, 0.0)),
+            (Key::ArrowRight, glam::vec2(1.0, 0.0)),
+            (Key::ArrowUp, glam::vec2(0.0, -1.0)),
+            (Key::ArrowDown, glam::vec2(0.0, 1.0)),
+        ] {
+            let delta = pan(Focus::None, Before::Nothing, key, NO_MODS).delta;
+            assert!(
+                delta.length() > 0.0 && delta.normalize().dot(way) > 0.99,
+                "{key:?} 가 {way:?} 쪽으로 움직이지 않았다: {delta:?}"
+            );
+        }
+    }
+
+    /// Alt+→ 에서 Alt 를 먼저 떼도, 아직 눌린 → 로 맵이 움직이지 않는다(#253 리뷰).
+    #[test]
+    fn releasing_alt_first_does_not_pan_with_the_same_press() {
+        let pan = pan_then(
+            Focus::None,
+            Before::Nothing,
+            egui::Key::ArrowRight,
+            egui::Modifiers::ALT,
+            After::ReleaseModifiers,
+        );
+        assert_eq!(pan.moved, 0.0, "Alt 를 먼저 뗐더니 → 로 카메라가 움직였다");
+    }
+
+    /// 입력칸에서 D 를 누른 채 맵을 클릭해 포커스가 풀려도, 같은 누름으로는 움직이지 않는다.
+    #[test]
+    fn a_key_held_while_typing_does_not_pan_after_the_click() {
+        let pan = pan_then(
+            Focus::Text,
+            Before::Nothing,
+            egui::Key::D,
+            NO_MODS,
+            After::ClickMap,
+        );
+        assert_eq!(
+            pan.moved, 0.0,
+            "입력칸에서 누른 D 로 클릭 뒤 카메라가 움직였다"
+        );
     }
 
     /// 머리가 뷰포트 위로 나간 몹의 이름과, 끝이 뷰포트 밖인 스카이웨일의 이름도 뷰포트 안에 다 보인다.
